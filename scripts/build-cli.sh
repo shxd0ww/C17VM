@@ -9,7 +9,7 @@ OUT="${1:-$ROOT/dist/c17vm-setup}"
 
 mkdir -p "$(dirname "$OUT")"
 
-swiftc -O -o "$OUT" \
+swiftc -O -parse-as-library -o "$OUT" \
     "$ROOT"/app/C17VM/Paths.swift \
     "$ROOT"/app/C17VM/SHA256.swift \
     "$ROOT"/app/C17VM/ZipInfo.swift \
@@ -19,6 +19,6 @@ swiftc -O -o "$OUT" \
     "$ROOT"/app/C17VM/EmulatorLauncher.swift \
     "$ROOT"/app/C17VM/GSIInstaller.swift \
     "$ROOT"/app/C17VM/DiskManager.swift \
-    "$ROOT"/tools/c17vm-setup/main.swift
+    "$ROOT"/tools/c17vm-setup/CLI.swift
 
 echo "Built $OUT"
