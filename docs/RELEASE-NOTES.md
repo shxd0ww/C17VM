@@ -58,11 +58,16 @@ first. No Terminal, no Homebrew, no SDK manager.
   image there but exits at `qemu-system-aarch64: PCI bus not available for hda`
   because the x86_64 build of `ranchu` has no PCI bus and the emulator always
   emits `-soundhw`.
+* **The screen is not wired up.** The emulator's headless QEMU rejects VNC
+  (`VNC supports only guest GPU, add "-gpu guest" option`) even with
+  `-gpu guest` present, so the app's screen view stays empty. Kernel log and
+  logcat do work.
 * **The arm64 macOS runner cannot virtualise.** It is a VM without nested
   virtualisation, so the emulator reaches QEMU and stops with
   `HVF error: HV_UNSUPPORTED` / `failed to initialize HVF: Invalid argument`.
-  The app now retries with `-accel off` (TCG) in that case, but a TCG boot of
-  Android 17 was not observed to completion, so boot is **not** claimed. On a
+  The app now retries with `-accel off` plus `ANDROID_I_WANT_MY_TCG=yes` in
+  that case, but a TCG boot of Android 17 was not observed to completion, so
+  boot is **not** claimed. On a
   real Apple Silicon Mac with Hypervisor.framework the HVF path is the one that
   runs.
 * **The ColorOS GSI is not booted.** The GSI is a raw ext4 `system.img`, while

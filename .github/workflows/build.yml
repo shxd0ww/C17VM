@@ -149,7 +149,7 @@ jobs:
           set -uo pipefail
           export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
           APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          "$APP" boot 900 2>&1 | tee "$RUNNER_TEMP/boot.log"
+          "$APP" boot 600 2>&1 | tee "$RUNNER_TEMP/boot.log"
           status=${PIPESTATUS[0]}
           echo "boot exit: $status"
           grep -E "init: init first stage started|zygote|surfaceflinger|sys.boot_completed" \

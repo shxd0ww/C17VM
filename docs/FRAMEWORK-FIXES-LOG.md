@@ -213,3 +213,33 @@ lives in [`FRAMEWORK-FIXES.md`](FRAMEWORK-FIXES.md).
   now produces
   `Hardware virtualisation is unavailable; retrying with software emulation.
   This is slow.`, and `emulator.log` contains one copy of each attempt.
+
+### Fix 13 — `-accel off` is refused unless TCG is forced
+
+- Stage: boot, software fallback
+- Trigger (exact output):
+    `ERROR | Software CPU emulation (-accel off) is not supported. A hardware
+    CPU accelerator is required (or set ANDROID_I_WANT_MY_TCG=yes to force TCG
+    software emulation).`
+- Diagnosis: the emulator gates TCG behind an environment variable even though
+  the binary contains the TCG accelerator.
+- Change: `launch` sets `ANDROID_I_WANT_MY_TCG=yes` whenever `accelOff` is used.
+- Re-test: a fake emulator that prints `HVF error: HV_UNSUPPORTED` shows the
+  second launch with `-accel off` and `ANDROID_I_WANT_MY_TCG=yes`. On the macOS
+  runner the TCG attempt now starts QEMU instead of being refused, but a full
+  Android boot under TCG was not observed, so milestone 1 stays unverified.
+
+### Known, not fixed — VNC passthrough is rejected by the emulator
+
+- Stage: boot, screen
+- Trigger (exact output):
+    `qemu-system-aarch64-headless: VNC supports only guest GPU, add "-gpu
+    guest" option`
+- Observation: the same message appears with `-gpu guest` already on the
+  command line, and without `-vnc` the emulator starts normally. The bundled
+  `qemu-system-aarch64-headless` therefore refuses QEMU's VNC server for this
+  image.
+- Consequence: `ScreenView` receives nothing from the VNC client; the app can
+  still show the kernel log and logcat.
+- Next step: read frames from the emulator's gRPC service
+  (`-grpc 8554`) instead of VNC. Not implemented.

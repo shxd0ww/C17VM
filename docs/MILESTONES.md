@@ -90,11 +90,25 @@ qemu-system-aarch64-headless: failed to initialize HVF: Invalid argument
 WARNING | QEMU main loop exits abnormally with code 1
 ```
 
-`EmulatorLauncher` now retries with `-accel off` (TCG) when it sees this, so the
-app degrades to software emulation on such hosts instead of stopping. A TCG
-boot of Android 17 was not observed to completion, so milestone 1 is still
-**Not verified**; on real Apple Silicon with Hypervisor.framework available the
-HVF path is the one that will run.
+`EmulatorLauncher` now retries with `-accel off` and
+`ANDROID_I_WANT_MY_TCG=yes` when it sees this, so the app degrades to software
+emulation on such hosts instead of stopping; the emulator's own gate is
+`ERROR | Software CPU emulation (-accel off) is not supported … (or set
+ANDROID_I_WANT_MY_TCG=yes …)`. A TCG boot of Android 17 was not observed to
+completion, so milestone 1 is still **Not verified**; on real Apple Silicon with
+Hypervisor.framework available the HVF path is the one that will run.
+
+The screen path has its own problem, recorded here because it affects
+milestone 4:
+
+```
+qemu-system-aarch64-headless: VNC supports only guest GPU, add "-gpu guest" option
+```
+
+That message appears even when `-gpu guest` is already on the command line, so
+the emulator's headless QEMU rejects VNC for this image. `ScreenView` therefore
+has nothing to show yet; reading frames over the emulator's gRPC service is the
+planned replacement.
 
 The earlier plan — a bundled patched QEMU on `-M virt` — cannot work with this
 base: `virt` exposes `virtio-pci` and `virtio-mmio` at different addresses than

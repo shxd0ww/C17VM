@@ -272,6 +272,10 @@ final class EmulatorLauncher {
         environment["ANDROID_EMULATOR_HOME"] = paths.androidHome.path
         environment["ANDROID_USER_HOME"] = paths.androidHome.path
         environment["QT_QPA_PLATFORM"] = "offscreen"
+        if accelOff {
+            // The emulator refuses -accel off unless this is set.
+            environment["ANDROID_I_WANT_MY_TCG"] = "yes"
+        }
 
         let process = Process()
         process.executableURL = paths.emulatorBinary
