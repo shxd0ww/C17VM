@@ -43,6 +43,7 @@ final class QEMULauncher {
             "-cpu", "host",
             "-smp", "\(config.cpuCount)",
             "-m", "\(config.memoryMB)",
+            "-L", Bundle.main.resourceURL?.appendingPathComponent("qemu-data").path ?? "",
             "-kernel", base.appendingPathComponent("kernel").path,
             "-append", kernelCommandLine(),
             "-drive", "if=none,id=system,file=\(image.systemImagePath),format=raw,readonly=on",
