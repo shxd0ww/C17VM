@@ -6,6 +6,7 @@ struct ContentView: View {
     @EnvironmentObject private var vm: VMController
     @State private var showLogs = false
     @State private var showImporter = false
+    @State private var showSetup = false
 
     private static let importTypes: [UTType] = {
         var types: [UTType] = [.zip]
@@ -30,6 +31,10 @@ struct ContentView: View {
         }
         .frame(minWidth: 960, minHeight: 700)
         .background(Color(nsColor: .windowBackgroundColor))
+        .sheet(isPresented: $showSetup) {
+            SetupView(engine: vm.setup, paths: vm.paths)
+                .environmentObject(vm)
+        }
         .fileImporter(isPresented: $showImporter,
                       allowedContentTypes: Self.importTypes,
                       allowsMultipleSelection: false) { result in
@@ -66,7 +71,27 @@ struct ContentView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
+            Picker("Boot", selection: $vm.bootMode) {
+                ForEach(BootMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 260)
+            .disabled(vm.state == .running || vm.state == .starting)
+            .onChange(of: vm.bootMode) { _, _ in vm.errorMessage = nil }
+
             Spacer()
+
+            if !vm.setup.allReady {
+                Button {
+                    showSetup = true
+                } label: {
+                    Label("Set Up C17VM", systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(vm.state == .running || vm.state == .starting)
+            }
 
             stateBadge
 
@@ -75,7 +100,7 @@ struct ContentView: View {
 
             Button("Start") { vm.start() }
                 .keyboardShortcut(.return, modifiers: [])
-                .disabled(vm.state == .running || vm.state == .starting || vm.image == nil || !vm.baseReady)
+                .disabled(vm.state == .running || vm.state == .starting || !vm.canStart)
 
             Button("Stop") { vm.stop() }
                 .disabled(vm.state != .running && vm.state != .starting)
@@ -135,12 +160,18 @@ struct ContentView: View {
                 .foregroundStyle(.white.opacity(0.5))
             Text(vm.state == .running ? "Waiting for the guest display…" : "No signal")
                 .foregroundStyle(.white.opacity(0.7))
-            if vm.image == nil {
-                Text("Import the ColorOS 17 GSI to begin.")
-                    .font(.caption).foregroundStyle(.white.opacity(0.45))
-            } else if !vm.baseReady {
-                Text("Base images missing: run scripts/fetch-base.sh.")
+            if !vm.baseReady {
+                Text("Run Set Up C17VM to download the Android 17 ARM64 base and the emulator.")
                     .font(.caption).foregroundStyle(.orange.opacity(0.9))
+                Button("Set Up C17VM") { showSetup = true }
+                    .controlSize(.small)
+                    .padding(.top, 2)
+            } else if vm.bootMode == .gsi && !vm.gsiReady {
+                Text("Download the ColorOS 17 GSI to boot this mode.")
+                    .font(.caption).foregroundStyle(.orange.opacity(0.9))
+                Button("Set Up C17VM") { showSetup = true }
+                    .controlSize(.small)
+                    .padding(.top, 2)
             }
         }
     }
@@ -150,7 +181,6 @@ struct ContentView: View {
 
 struct VirtualSensorsView: View {
     @EnvironmentObject private var vm: VMController
-    @State private var cameraMode: CameraMode = .testPattern
 
     private var running: Bool { vm.state == .running }
 
@@ -173,48 +203,35 @@ struct VirtualSensorsView: View {
 
             Divider().frame(height: 74)
 
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Virtual camera", systemImage: "camera.metering.center.weighted")
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Guest logs", systemImage: "text.alignleft")
                     .font(.subheadline.weight(.semibold))
-                Text("Generated frames only. No webcam or Continuity Camera.")
-                    .font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Picker("Source", selection: $cameraMode) {
-                        Text("Test pattern").tag(CameraMode.testPattern)
-                        Text("Image").tag(CameraMode.image)
-                        Text("Video").tag(CameraMode.video)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 280)
-                    .onChange(of: cameraMode) { _, newValue in
-                        if newValue == .testPattern { vm.setCamera(mode: .testPattern) }
-                    }
-                    Button("Choose File…") { chooseCameraFile() }
-                        .disabled(!running || cameraMode == .testPattern)
+                Text(vm.paths.logcatURL.path)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Button("Open Log Folder") {
+                    NSWorkspace.shared.open(vm.paths.logsDir)
                 }
+                .controlSize(.small)
             }
 
             Spacer()
 
             VStack(alignment: .trailing, spacing: 4) {
-                Text(vm.image.map { "GSI \(String($0.sha256.prefix(12)))…" } ?? "No GSI imported")
+                Text(vm.bootMode.subtitle)
                     .font(.caption).foregroundStyle(.secondary)
-                Text(vm.baseReady ? "Base images ready" : "Base images missing")
+                Text(vm.baseReady ? "Base ready" : "Base missing")
                     .font(.caption2)
                     .foregroundStyle(vm.baseReady ? Color.secondary : Color.orange)
+                Text(vm.gsiReady ? "GSI ready" : "GSI missing")
+                    .font(.caption2)
+                    .foregroundStyle(vm.gsiReady ? Color.secondary : Color.orange)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-    }
-
-    private func chooseCameraFile() {
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.allowedContentTypes = cameraMode == .image ? [.jpeg, .png] : [.movie]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        vm.setCamera(mode: cameraMode, path: url.path)
     }
 }
 

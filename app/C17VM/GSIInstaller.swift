@@ -1,31 +1,12 @@
 import Foundation
-import CryptoKit
 
-struct AppPaths {
-    let root: URL
-
-    init() {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory,
-                                               in: .userDomainMask).first!
-        root = support.appendingPathComponent("C17VM", isDirectory: true)
-    }
-
-    var gsiDir: URL { root.appendingPathComponent("gsi", isDirectory: true) }
-    var disksDir: URL { root.appendingPathComponent("disks", isDirectory: true) }
-    var baseDir: URL { root.appendingPathComponent("base", isDirectory: true) }
-    var logsDir: URL { root.appendingPathComponent("logs", isDirectory: true) }
-    var shareDir: URL { root.appendingPathComponent("share", isDirectory: true) }
-    var manifestURL: URL { root.appendingPathComponent("imported.json") }
-    var userDataURL: URL { disksDir.appendingPathComponent("userdata.qcow2") }
-    var systemOverlayURL: URL { disksDir.appendingPathComponent("system-rw.qcow2") }
-    var serialLogURL: URL { logsDir.appendingPathComponent("serial.log") }
-    var qemuLogURL: URL { logsDir.appendingPathComponent("qemu.log") }
-
-    func ensure() throws {
-        for dir in [root, gsiDir, disksDir, baseDir, logsDir, shareDir] {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        }
-    }
+struct ImportedImage: Codable, Identifiable {
+    var id: String { sha256 }
+    let sha256: String
+    let sourceName: String
+    let importedAt: Date
+    let systemImagePath: String
+    let sizeBytes: UInt64
 }
 
 enum InstallerError: LocalizedError {
@@ -44,11 +25,12 @@ enum InstallerError: LocalizedError {
     }
 }
 
+/// Manual GSI import. Automatic setup is the default; this is the backup path
+/// for users who already have the zip, or when the download server is down.
 struct GSIInstaller {
-    /// Reads the import manifest, if a GSI has already been imported.
     func loadImportedImage(at paths: AppPaths) throws -> ImportedImage? {
-        guard FileManager.default.fileExists(atPath: paths.manifestURL.path) else { return nil }
-        let data = try Data(contentsOf: paths.manifestURL)
+        guard FileManager.default.fileExists(atPath: paths.importedManifestURL.path) else { return nil }
+        let data = try Data(contentsOf: paths.importedManifestURL)
         let decoded = try JSONDecoder().decode(ImportedImage.self, from: data)
         guard FileManager.default.fileExists(atPath: decoded.systemImagePath) else { return nil }
         return decoded
@@ -64,10 +46,10 @@ struct GSIInstaller {
         }
 
         log("Hashing \(url.lastPathComponent)…")
-        let archiveHash = try Self.sha256(of: url)
+        let archiveHash = try SHA256.hash(fileAt: url)
         log("SHA-256: \(archiveHash)")
 
-        let workDir = paths.gsiDir.appendingPathComponent(archiveHash, isDirectory: true)
+        let workDir = SetupCatalog.gsi.installPath(paths)
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         let dest = workDir.appendingPathComponent("system.img")
 
@@ -77,7 +59,8 @@ struct GSIInstaller {
             }
         } else {
             log("Extracting system.img…")
-            let tmp = workDir.appendingPathComponent("extract", isDirectory: true)
+            let tmp = paths.downloadsDir.appendingPathComponent("import-\(archiveHash.prefix(12))",
+                                                                isDirectory: true)
             try? FileManager.default.removeItem(at: tmp)
             try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
             try Self.run("/usr/bin/unzip", ["-o", "-q", url.path, "system.img", "-d", tmp.path])
@@ -92,30 +75,17 @@ struct GSIInstaller {
 
         guard try Self.isExt4(dest) else { throw InstallerError.notExt4 }
 
-        let size = (try FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.uint64Value ?? 0
+        let size = (try FileManager.default.attributesOfItem(atPath: dest.path)[.size]
+            as? NSNumber)?.uint64Value ?? 0
         let imported = ImportedImage(sha256: archiveHash,
                                      sourceName: url.lastPathComponent,
                                      importedAt: Date(),
                                      systemImagePath: dest.path,
                                      sizeBytes: size)
         let data = try JSONEncoder().encode(imported)
-        try data.write(to: paths.manifestURL, options: .atomic)
+        try data.write(to: paths.importedManifestURL, options: .atomic)
         log("Verified ext4 system.img (\(size) bytes).")
         return imported
-    }
-
-    // MARK: - Helpers
-
-    static func sha256(of url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while true {
-            let chunk = try handle.read(upToCount: 1 << 20) ?? Data()
-            if chunk.isEmpty { break }
-            hasher.update(data: chunk)
-        }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     /// Raw ext4 superblock magic 0xEF53 at byte offset 1080.
@@ -124,7 +94,7 @@ struct GSIInstaller {
         defer { try? handle.close() }
         try handle.seek(toOffset: 1080)
         let magic = try handle.read(upToCount: 2) ?? Data()
-        return magic.count == 2 && magic[0] == 0x53 && magic[1] == 0xEF
+        return magic == Data([0x53, 0xEF])
     }
 
     static func run(_ tool: String, _ args: [String]) throws {
