@@ -14,30 +14,70 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    # macos-15 is the arm64 (Apple Silicon) GitHub-hosted image.
-    runs-on: macos-15
-    timeout-minutes: 180
-
+  # The GSI is 3.4 GB compressed and 6.85 GB extracted. A Linux runner has the
+  # disk headroom, and the setup engine is platform independent, so the GSI
+  # path is verified here on every push.
+  gsi-setup:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 60
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Show toolchain
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends unzip ca-certificates
+
+      - name: Build setup CLI
+        run: ./scripts/build-cli.sh
+
+      - name: Download, verify and install the ColorOS GSI
+        run: |
+          set -euo pipefail
+          export C17VM_HOME=/tmp/c17vm-home
+          ./dist/c17vm-setup prepare gsi
+          ./dist/c17vm-setup verify gsi
+          test -f "$C17VM_HOME/gsi/13919439e823d0df07cd644c15bf875d537fe2d2d139d62dbba19f29d1345552/system.img"
+          # ext4 superblock magic at offset 1080
+          test "$(xxd -p -l 2 -s 1080 "$C17VM_HOME/gsi/13919439e823d0df07cd644c15bf875d537fe2d2d139d62dbba19f29d1345552/system.img")" = "53ef"
+          ./dist/c17vm-setup status
+
+      - name: Reject a corrupted archive
+        run: |
+          set -euo pipefail
+          export C17VM_HOME=/tmp/c17vm-corrupt
+          mkdir -p "$C17VM_HOME/downloads"
+          head -c 1048576 /dev/urandom > "$C17VM_HOME/downloads/gsi.zip"
+          if ./dist/c17vm-setup verify-hash gsi; then
+            echo "corrupt archive was accepted" >&2
+            exit 1
+          fi
+
+      - name: Reject a download that does not fit
+        run: |
+          set -euo pipefail
+          export C17VM_HOME=/dev/shm/c17vm-small
+          if ./dist/c17vm-setup prepare base 2>&1 | tee /tmp/space.log; then
+            echo "preflight did not stop the download" >&2
+            exit 1
+          fi
+          grep -q "Not enough free disk space" /tmp/space.log
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain and virtualisation support
         run: |
           uname -a
           sw_vers
           xcodebuild -version
           swiftc --version
-          python3 --version
-
-      - name: Install build dependencies
-        run: |
-          brew install ninja meson pkg-config glib pixman
-          python3 -m pip install --user --break-system-packages distlib
-
-      - name: Build patched QEMU
-        run: ./scripts/build-qemu.sh
+          sysctl kern.hv_support || true
+          df -g / | tail -1
 
       - name: Build C17VM.app
         run: ./scripts/build-app.sh
@@ -49,32 +89,67 @@ jobs:
         run: |
           set -e
           file dist/C17VM.app/Contents/MacOS/C17VM
-          file dist/C17VM.app/Contents/Resources/qemu-system-aarch64
-          echo "--- bundled frameworks ---"
-          ls -lh dist/C17VM.app/Contents/Frameworks || true
-          echo "--- qemu load commands ---"
-          otool -L dist/C17VM.app/Contents/Resources/qemu-system-aarch64 | head -25
-          echo "--- app entitlements ---"
+          file dist/C17VM.app/Contents/MacOS/c17vm-setup
           codesign -d --entitlements :- dist/C17VM.app
-          echo "--- qemu entitlements ---"
-          codesign -d --entitlements :- dist/C17VM.app/Contents/Resources/qemu-system-aarch64
           codesign --verify --deep --strict --verbose=2 dist/C17VM.app
           hdiutil verify dist/C17VM.dmg
           ls -lh dist/C17VM.dmg
 
-      - name: Smoke-test the bundled QEMU
+      - name: Install from the DMG into a clean folder
         run: |
-          set -e
-          QEMU=dist/C17VM.app/Contents/Resources/qemu-system-aarch64
-          "$QEMU" --version
-          "$QEMU" -M virt -m 256 -device virtio-gpu-pci \
-            -L dist/C17VM.app/Contents/Resources/qemu-data \
-            -display none -vnc 127.0.0.1:5 -monitor none &
-          pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
-          sleep 3
-          python3 tools/test-rfb.py --port 5905
-          kill "$pid"
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/Applications" "$RUNNER_TEMP/dmg"
+          hdiutil attach dist/C17VM.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg"
+          cp -R "$RUNNER_TEMP/dmg/C17VM.app" "$RUNNER_TEMP/Applications/"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          test -x "$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/C17VM"
+          test -x "$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
+          # The app must not depend on the build tree or Homebrew.
+          otool -L "$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/C17VM" | head -20
+
+      - name: Set up from the installed app
+        run: |
+          set -euo pipefail
+          export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
+          APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
+          "$APP" paths
+          "$APP" prepare base
+          "$APP" prepare emulator
+          "$APP" verify base
+          "$APP" verify emulator
+          "$APP" status
+          test -x "$C17VM_HOME/emulator/emulator"
+          test -f "$C17VM_HOME/system-images/android-37.0/default/arm64-v8a/system.img"
+          # The AVD the app writes must be accepted by the emulator.
+          "$APP" avd
+          test -f "$C17VM_HOME/avd/C17VM.avd/config.ini"
+
+      - name: Boot the plain Android 17 base (may fail; logs are kept)
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
+          APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
+          "$APP" boot 900 2>&1 | tee "$RUNNER_TEMP/boot.log"
+          status=${PIPESTATUS[0]}
+          echo "boot exit: $status"
+          grep -E "init: init first stage started|zygote|surfaceflinger|sys.boot_completed" \
+            "$RUNNER_TEMP/boot.log" | tail -20 || true
+          cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel.log" 2>/dev/null || true
+          cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat.log" 2>/dev/null || true
+          exit 0
+
+      - name: Collect logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-logs
+          path: |
+            ${{ runner.temp }}/boot.log
+            ${{ runner.temp }}/kernel.log
+            ${{ runner.temp }}/logcat.log
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload C17VM.dmg
         uses: actions/upload-artifact@v4
@@ -84,11 +159,29 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Attach DMG to release
-        if: startsWith(github.ref, 'refs/tags/v')
+  release:
+    needs: [gsi-setup, macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the DMG
+        uses: actions/download-artifact@v4
+        with:
+          name: C17VM-dmg
+          path: dist
+
+      - name: Create or update the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
-            gh release create "$GITHUB_REF_NAME" --title "C17VM $GITHUB_REF_NAME" --notes "Automated build of C17VM.app."
+          set -euo pipefail
+          NOTES="docs/RELEASE-NOTES.md"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --notes-file "$NOTES"
+          else
+            gh release create "$GITHUB_REF_NAME" --title "C17VM $GITHUB_REF_NAME" \
+              --notes-file "$NOTES"
+          fi
           gh release upload "$GITHUB_REF_NAME" dist/C17VM.dmg --clobber

@@ -25,6 +25,9 @@ swiftc -O -parse-as-library \
     -framework SwiftUI -framework AppKit -framework CoreGraphics \
     -framework CryptoKit -framework UniformTypeIdentifiers
 
+echo "==> Compiling the setup CLI (shared with the app)"
+"$ROOT/scripts/build-cli.sh" "$MACOS/c17vm-setup"
+
 echo "==> Assembling bundle"
 cp "$ROOT/app/Info.plist" "$CONTENTS/Info.plist"
 printf 'APPL????' > "$CONTENTS/PkgInfo"

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Build the c17vm-setup command-line tool. It links the same SetupCore the app
+# uses, so download/resume/hash/extract behaviour can be tested on CI without a
+# GUI session.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OUT="${1:-$ROOT/dist/c17vm-setup}"
+
+mkdir -p "$(dirname "$OUT")"
+
+swiftc -O -o "$OUT" \
+    "$ROOT"/app/C17VM/Paths.swift \
+    "$ROOT"/app/C17VM/SHA256.swift \
+    "$ROOT"/app/C17VM/ZipInfo.swift \
+    "$ROOT"/app/C17VM/Downloader.swift \
+    "$ROOT"/app/C17VM/SetupCatalog.swift \
+    "$ROOT"/app/C17VM/SetupCore.swift \
+    "$ROOT"/app/C17VM/EmulatorLauncher.swift \
+    "$ROOT"/app/C17VM/GSIInstaller.swift \
+    "$ROOT"/app/C17VM/DiskManager.swift \
+    "$ROOT"/tools/c17vm-setup/main.swift
+
+echo "Built $OUT"
