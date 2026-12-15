@@ -34,7 +34,7 @@ jobs:
       - name: Install build dependencies
         run: |
           brew install ninja meson pkg-config glib pixman
-          python3 -m pip install --user distlib
+          python3 -m pip install --user --break-system-packages distlib
 
       - name: Build patched QEMU
         run: ./scripts/build-qemu.sh

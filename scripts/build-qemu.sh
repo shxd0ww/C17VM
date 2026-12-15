@@ -50,7 +50,16 @@ make -C "$SRC/build" -j"$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
 echo "==> Installing into dist/qemu"
 mkdir -p "$DIST"
-cp "$SRC/build/qemu-system-aarch64" "$DIST/"
+if [[ -x "$SRC/build/qemu-system-aarch64" ]]; then
+    cp "$SRC/build/qemu-system-aarch64" "$DIST/"
+elif [[ -x "$SRC/build/qemu-system-aarch64-unsigned" ]]; then
+    # On macOS QEMU builds an unsigned binary and makes the signed wrapper a
+    # separate custom target. build-app.sh signs the bundled copy itself.
+    cp "$SRC/build/qemu-system-aarch64-unsigned" "$DIST/qemu-system-aarch64"
+else
+    echo "error: qemu-system-aarch64 was not produced" >&2
+    exit 1
+fi
 cp "$SRC/build/qemu-img" "$DIST/"
 cp "$ROOT/qemu-patches/COPYING" "$DIST/COPYING.qemu"
 echo "Done: $DIST/qemu-system-aarch64"

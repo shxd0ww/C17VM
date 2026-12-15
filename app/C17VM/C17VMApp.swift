@@ -1,6 +1,7 @@
 import SwiftUI
 
 @main
+@MainActor
 struct C17VMApp: App {
     @StateObject private var controller = VMController()
 
