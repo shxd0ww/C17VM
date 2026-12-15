@@ -263,7 +263,13 @@ final class EmulatorLauncher {
         ]
         if wipeData { args.append("-wipe-data") }
         if accelOff { args += ["-accel", "off"] }
-        if vnc { args += ["-qemu", "-vnc", "127.0.0.1:\(port)"] }
+
+        // QEMU picks HVF on its own even after the emulator accepted -accel
+        // off, so the accelerator is also set on the QEMU side.
+        var qemuArgs: [String] = []
+        if accelOff { qemuArgs += ["-accel", "tcg"] }
+        if vnc { qemuArgs += ["-vnc", "127.0.0.1:\(port)"] }
+        if !qemuArgs.isEmpty { args += ["-qemu"] + qemuArgs }
 
         var environment = ProcessInfo.processInfo.environment
         environment["ANDROID_SDK_ROOT"] = paths.sdkRoot.path
