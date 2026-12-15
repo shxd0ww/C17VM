@@ -219,10 +219,26 @@ final class EmulatorLauncher {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Waits for the emulator to survive its first seconds. The run loop must
+    /// be pumped here: the pipe readers that copy the emulator's output into
+    /// emulator.log only run on the main run loop, and the retry decision reads
+    /// that file.
     private func settle() {
         let deadline = Date().addingTimeInterval(5)
         while Date() < deadline && (process?.isRunning ?? false) {
-            usleep(100_000)
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.1))
+        }
+        drainPipes()
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.2))
+    }
+
+    private func drainPipes() {
+        for pipe in [outPipe, errPipe] {
+            guard let handle = pipe?.fileHandleForReading else { continue }
+            handle.readabilityHandler = nil
+            if let data = try? handle.readToEnd(), !data.isEmpty {
+                logHandle?.write(data)
+            }
         }
     }
 
@@ -279,7 +295,9 @@ final class EmulatorLauncher {
         func pump(_ pipe: Pipe) {
             pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
                 let data = handle.availableData
-                guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+                guard !data.isEmpty else { return }
+                self?.logHandle?.write(data)
+                guard let text = String(data: data, encoding: .utf8) else { return }
                 text.split(separator: "\n").forEach { self?.onLog?(String($0)) }
             }
         }

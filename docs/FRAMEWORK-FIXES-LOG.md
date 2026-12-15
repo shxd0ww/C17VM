@@ -193,3 +193,23 @@ lives in [`FRAMEWORK-FIXES.md`](FRAMEWORK-FIXES.md).
   (TCG) and says so in the log before falling back to the screen-less retry.
 - Re-test: the fallback is in place; a TCG boot of Android 17 was not observed
   to completion, so milestone 1 stays unverified.
+
+### Fix 12 — `logs/emulator.log` was always empty, so the retry ladder could not see HVF
+
+- Stage: boot, launcher
+- Trigger: after the first HVF fallback was added, the `macos` run still showed
+  three identical `HVF error: HV_UNSUPPORTED` blocks and no retry message, and
+  `logs/emulator.log` contained nothing.
+- Diagnosis: two separate faults.
+  1. The pipe readers forwarded the emulator's output to `onLog` but never
+     wrote it to `logHandle`, so `emulator.log` stayed empty and the launcher's
+     `logTail` always returned `""`.
+  2. `settle()` only called `usleep`, so the run loop never ran and the pipe
+     readers never fired during the 5 s probe.
+- Change: the readers now write the raw bytes to the log as well as forward
+  lines; `settle()` pumps the run loop and drains both pipes after the process
+  exits.
+- Re-test: a fake emulator that prints `HVF error: HV_UNSUPPORTED` and exits
+  now produces
+  `Hardware virtualisation is unavailable; retrying with software emulation.
+  This is slow.`, and `emulator.log` contains one copy of each attempt.
