@@ -119,6 +119,24 @@ Then open `dist/C17VM.dmg`, drag **C17VM** to Applications, launch it, choose
 validates the ext4 `system.img`, creates the `userdata` disk, and enables
 **Start**.
 
+### Prebuilt DMG
+
+GitHub Actions builds `C17VM.app` and `C17VM.dmg` on the arm64 `macos-15`
+runner. Download the latest release from
+[github.com/shxd0ww/C17VM/releases/latest](https://github.com/shxd0ww/C17VM/releases/latest),
+or take the `C17VM-dmg` artifact from the latest Actions run.
+
+The build is ad-hoc signed, not notarized, so the first launch needs
+right-click → Open, or:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/C17VM.app
+```
+
+The DMG contains the app and the patched QEMU only. The GSI and the Android 17
+base images are not bundled; import the GSI in the app and place the base in
+`~/Library/Application Support/C17VM/base`.
+
 ### Entitlements
 
 * `C17VM` is signed with `com.apple.security.hypervisor` (HVF) and
@@ -162,6 +180,9 @@ Verified in the authoring environment (Linux x86_64):
    version, `None` security, 24-byte ServerInit, 32 bpp true-colour pixel
    format with shifts `(16,8,0)`, and a Raw framebuffer update — were validated
    against the patched QEMU's own VNC server with `tools/test-rfb.py`.
+5. `C17VM.app` and `C17VM.dmg` build successfully on the arm64 `macos-15`
+   GitHub Actions runner. The DMG is 13,287,263 bytes and has a valid UDIF
+   `koly` trailer. See `.github/workflows/build.yml`.
 
 Not verified anywhere yet:
 
