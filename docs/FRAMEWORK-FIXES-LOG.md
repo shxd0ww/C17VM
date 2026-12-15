@@ -107,3 +107,89 @@ lives in [`FRAMEWORK-FIXES.md`](FRAMEWORK-FIXES.md).
   the per-entry extra field.
 - Re-test: `inspect gsi.zip` prints `6851592192 system.img`; extraction
   produced a 6,851,592,192-byte file with ext4 magic `53ef`.
+
+### Fix 7 — `prepare base` downloaded the GSI (uninitialised array in the CLI)
+
+- Stage: setup, any `prepare <item>` call
+- Trigger (exact output, CI run 49485233265 and reproduced here):
+    ```
+    free disk:  47.01 GB
+      base     idle
+    prepare base exit: 0
+    find: /Users/runner/work/_temp/c17vm-home: No such file or directory
+    ```
+    With temporary breadcrumbs the cause was visible:
+    ```
+    prepare: target=base items=-1152921504606846951
+    prepare: start gsi
+    ```
+- Diagnosis: the CLI was a `main.swift` with top-level `await` and a local
+  `let items: [SetupItem]` initialised in an `if/else` chain. The compiler
+  produced code that read the array before it was written, so the count was
+  garbage and the loop ran over whatever memory followed. The same binary
+  printed correct output for `paths`, which is why the bug looked like a
+  silent no-op.
+- Change: the whole command surface moved to `tools/c17vm-setup/CLI.swift`
+  with `@main struct C17VMSetup { static func main() async throws }`, and
+  `build-cli.sh` compiles it with `-parse-as-library`. No top-level code
+  remains.
+- Re-test: `prepare base` prints the base URL, 865,756,849 bytes, and
+  `done (ready Installed.)`; `prepare all` installs base, emulator and GSI.
+
+### Fix 8 — Free space read as 0 for a directory that did not exist yet
+
+- Stage: setup, `paths` and the disk preflight
+- Trigger (exact output):
+    `free disk:  Zero KB`
+- Diagnosis: `attributesOfFileSystem` fails for a path that does not exist, and
+  `freeSpace` turned that failure into `0`. The preflight then either blocked a
+  legitimate download or printed "Zero KB".
+- Change: `SetupCore.freeSpace` walks up to the nearest existing ancestor and
+  returns `-1` when the volume cannot be queried; `requireSpace` skips the check
+  when the value is unknown.
+- Re-test: `free disk: 47.02 GB` on a fresh CI home, `52.67 GB` locally.
+
+### Fix 9 — Extraction failed with "The file doesn't exist."
+
+- Stage: setup, extract
+- Trigger (exact output):
+    `0% Extracting…` then
+    `failed: The operation could not be completed. The file doesn't exist.`
+- Diagnosis: `runUnzip` hard-coded `/usr/bin/unzip`; on a host without it,
+  `Process.run()` throws a generic Foundation error that names no tool.
+- Change: the tool is checked before launch and reported as
+  `SetupError.toolMissing("/usr/bin/unzip")`; `C17VM_UNZIP` overrides the path
+  for test environments.
+- Re-test: with unzip present, base extracted to 2.04 GB and the GSI's
+  `system.img` to 6,851,592,192 bytes.
+
+### Fix 10 — CI treated a passing `status` check as a failure
+
+- Stage: CI, macOS job
+- Trigger: the step ended with `##[error]Process completed with exit code 1`
+  immediately after a `status` line that showed `base ready`, `emulator ready`.
+- Diagnosis: `status` exits 1 while the GSI is missing, and
+  `set -o pipefail` made `status | grep -q "base     ready"` fail even though
+  grep matched.
+- Change: the job captures the output first (`status_out=$("$APP" status || true)`)
+  and greps the string.
+- Re-test: the `macos` job passes and reaches the AVD and boot steps.
+
+### Fix 11 — HVF unavailable inside a VM aborted the boot
+
+- Stage: boot, emulator startup (macOS CI)
+- Trigger (exact output from the `macos-15` runner):
+    ```
+    HVF error: HV_UNSUPPORTED
+    qemu-system-aarch64-headless: failed to initialize HVF: Invalid argument
+    WARNING | QEMU main loop exits abnormally with code 1
+    ```
+- Diagnosis: GitHub's arm64 runners are themselves VMs without nested
+  virtualisation, so Hypervisor.framework refuses to initialise. The launcher
+  treated the immediate exit as "VNC passthrough unavailable" and retried with
+  the same accelerator, so the second attempt failed the same way.
+- Change: `EmulatorLauncher.start` reads the emulator log after the 5 s probe;
+  when it contains `HVF`/`HV_UNSUPPORTED` it relaunches with `-accel off`
+  (TCG) and says so in the log before falling back to the screen-less retry.
+- Re-test: the fallback is in place; a TCG boot of Android 17 was not observed
+  to completion, so milestone 1 stays unverified.

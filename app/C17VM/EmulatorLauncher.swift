@@ -68,6 +68,7 @@ final class EmulatorLauncher {
     private var errPipe: Pipe?
     private var logHandle: FileHandle?
     private var display = 0
+    private var emulatorLogURL: URL?
 
     var onLog: ((String) -> Void)?
     var onExit: ((Int32) -> Void)?
@@ -153,21 +154,43 @@ final class EmulatorLauncher {
         display = displayNumber
 
         try launch(paths: paths, port: displayNumber, wipeData: wipeData, vnc: true,
-                   notifyExit: false)
-        // Some emulator builds refuse QEMU's -vnc passthrough. Boot anyway;
-        // the screen is then unavailable but the logs are not.
-        let settle = Date().addingTimeInterval(5)
-        while Date() < settle && (process?.isRunning ?? false) {
-            usleep(100_000)
-        }
+                   accelOff: false, notifyExit: false)
+        settle()
         if !(process?.isRunning ?? false) {
-            onLog?("VNC passthrough unavailable; restarting the emulator without a screen.")
-            try launch(paths: paths, port: displayNumber, wipeData: wipeData, vnc: false,
-                       notifyExit: true)
+            if logContains("HVF") || logContains("HV_UNSUPPORTED") {
+                // Nested virtualisation is unavailable (for example inside a
+                // VM). TCG still boots, but slowly.
+                onLog?("Hardware virtualisation is unavailable; retrying with software emulation. This is slow.")
+                try launch(paths: paths, port: displayNumber, wipeData: wipeData, vnc: true,
+                           accelOff: true, notifyExit: false)
+                settle()
+            }
+            if !(process?.isRunning ?? false) {
+                // Some builds refuse QEMU's -vnc passthrough. Boot anyway; the
+                // screen is then unavailable but the logs are not.
+                onLog?("VNC passthrough unavailable; restarting the emulator without a screen.")
+                try launch(paths: paths, port: displayNumber, wipeData: wipeData, vnc: false,
+                           accelOff: false, notifyExit: true)
+            } else {
+                wireExit()
+            }
         } else {
             wireExit()
         }
         return port
+    }
+
+    private func settle() {
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline && (process?.isRunning ?? false) {
+            usleep(100_000)
+        }
+    }
+
+    private func logContains(_ needle: String) -> Bool {
+        guard let url = emulatorLogURL,
+              let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
+        return text.contains(needle)
     }
 
     private func wireExit() {
@@ -177,7 +200,7 @@ final class EmulatorLauncher {
     }
 
     private func launch(paths: AppPaths, port: Int, wipeData: Bool, vnc: Bool,
-                        notifyExit: Bool) throws {
+                        accelOff: Bool, notifyExit: Bool) throws {
         var args = [
             "-avd", "C17VM",
             "-no-window",
@@ -190,6 +213,7 @@ final class EmulatorLauncher {
             "-port", "5554",
         ]
         if wipeData { args.append("-wipe-data") }
+        if accelOff { args += ["-accel", "off"] }
         if vnc { args += ["-qemu", "-vnc", "127.0.0.1:\(port)"] }
 
         var environment = ProcessInfo.processInfo.environment
@@ -217,6 +241,7 @@ final class EmulatorLauncher {
         }
         logHandle = try? FileHandle(forWritingTo: paths.emulatorLogURL)
         logHandle?.seekToEndOfFile()
+        emulatorLogURL = paths.emulatorLogURL
 
         func pump(_ pipe: Pipe) {
             pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in

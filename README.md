@@ -8,12 +8,14 @@ and boots the plain base first. Users never open Terminal.
 > **Honest status.** Setup is implemented and verified end to end (resume,
 > SHA-256, disk preflight, ZIP64, extraction). The base is the real Google
 > `arm64-v8a-37.0_r06` image and it is downloaded and validated, not invented.
-> The Android UI has **not** been seen booting: the work for this release ran
-> on a Linux x86_64 host with no macOS/HVF/KVM, where the emulator exits with
-> `PCI bus not available for hda`. The `macos-15` CI job performs the real boot
-> attempt on Apple Silicon and publishes `boot.log`, `kernel.log` and
-> `logcat.log`. The GSI step is blocked on building a `super` image
-> ([`docs/GSI-BOOT.md`](docs/GSI-BOOT.md)). See
+> A fresh DMG install on the arm64 `macos-15` runner downloads, verifies and
+> installs the base and the emulator, and writes the AVD.
+> The Android UI has **not** been seen booting. The interactive work ran on a
+> Linux x86_64 host where the emulator exits with
+> `PCI bus not available for hda`; the macOS runner is a VM without nested
+> virtualisation and stops at `HVF error: HV_UNSUPPORTED`. The app now retries
+> there with `-accel off` (TCG). The GSI step is blocked on building a `super`
+> image ([`docs/GSI-BOOT.md`](docs/GSI-BOOT.md)). See
 > [`docs/MILESTONES.md`](docs/MILESTONES.md) for the per-milestone evidence.
 
 ---
@@ -42,7 +44,9 @@ delete that folder to uninstall.
 ## What works today
 
 * Setup: resumable downloads, pinned SHA-256 for all three artifacts, ZIP64
-  sizes, disk-space preflight, extraction and structural validation.
+  sizes, disk-space preflight, extraction and structural validation. Verified
+  from a DMG installed on arm64 macOS (base + emulator) and on a clean home
+  (base + emulator + GSI, `status` reports all three `ready`).
 * Storage: `~/Library/Application Support/C17VM` doubles as an
   `ANDROID_SDK_ROOT`, so the emulator finds the base without an SDK install.
 * Launch: an AVD is generated with the base, the emulator runs headless with
@@ -56,9 +60,11 @@ delete that folder to uninstall.
 
 ## What does not work yet
 
-* Android has not booted on the machine used to build this release (Linux
-  x86_64, no virtualisation). The exact failure is in
-  [`docs/MILESTONES.md`](docs/MILESTONES.md#why-the-base-did-not-boot-here).
+* Android has not booted on either machine used for this release: Linux
+  x86_64 without virtualisation (`PCI bus not available for hda`) and the
+  arm64 macOS runner inside a VM (`HVF error: HV_UNSUPPORTED`, then a TCG retry
+  that was not observed to finish). The exact output is in
+  [`docs/MILESTONES.md`](docs/MILESTONES.md#why-the-base-did-not-boot).
 * The ColorOS GSI is staged and verified but not bootable yet: the Android 17
   vendor fstab wants `/system` from a logical partition inside `super`. The
   app refuses that mode with an explanation instead of a black window.

@@ -10,7 +10,9 @@ Legend:
 
 ## Where this work was done
 
-This session ran on **Linux x86_64**, not on an Apple Silicon Mac:
+The interactive work ran on **Linux x86_64**, not on an Apple Silicon Mac. The
+arm64 macOS half is covered by the `macos` CI job, which builds the app, builds
+the DMG, installs it and runs the setup from the installed bundle.
 
 ```
 $ uname -a
@@ -37,9 +39,10 @@ emulator launch path are testable here; the Android UI is not.
 | 0d | Setup verifies SHA-256 and rejects bad archives | **Verified here** | Matching hash for base/emulator/GSI; 1 MiB of random data reported `79e81a17…` vs expected `ffccd67f…` and was rejected |
 | 0e | Disk preflight stops before downloading | **Verified here** | On a 64 MB filesystem: `Not enough free disk space: need 2.37 GB, have 67.1 MB`, no bytes downloaded |
 | 0f | ZIP64 (>4 GiB entry) is read correctly | **Verified here** | GSI central directory reports `6851592192` bytes for `system.img` |
-| 0g | Emulator and base install into Application Support | **Verified here** | `base ready`, `emulator ready`, executable bit set on `emulator/emulator` and `qemu/linux-x86_64/qemu-system-aarch64` |
-| 0h | `C17VM.app` + DMG build and install on arm64 macOS | **Verified in CI** | `macos` job: build, `hdiutil verify`, copy from the mounted DMG, run `c17vm-setup` from the installed bundle |
-| 1 | Plain Android 17 base boots | **Not verified** | The emulator starts the arm64 guest on this host but QEMU exits at device creation: `qemu-system-aarch64: PCI bus not available for hda`. See "Why the base did not boot here" |
+| 0g | Emulator and base install into Application Support | **Verified here** and **Verified in CI** | Locally `/tmp/e2e`: `base ready`, `emulator ready`, `gsi ready`, `downloads/` empty afterwards. In CI on arm64 macOS the same two items report `ready` and `emulator/emulator` is executable |
+| 0h | `C17VM.app` + DMG build and install on arm64 macOS | **Verified in CI** | `macos` job: build, `hdiutil verify`, copy from the mounted DMG, then `c17vm-setup` from the installed bundle downloads base (865,756,849 bytes, 40 s) and emulator (417,393,611 bytes, 17 s) into `$RUNNER_TEMP/c17vm-home` and writes `avd/C17VM.avd/config.ini` |
+| 0i | `prepare` fetches the item it was asked for | **Verified here** | Before fix 7 the same call printed `items=-1152921504606846951` and downloaded the GSI; after the move to `@main`, `prepare base` prints the base URL and size and stops at base |
+| 1 | Plain Android 17 base boots | **Not verified** | On this host QEMU exits at device creation (`PCI bus not available for hda`). On the arm64 macOS runner the emulator reaches QEMU and then fails on the hypervisor: `HVF error: HV_UNSUPPORTED` / `failed to initialize HVF`. See below |
 | 2 | GSI mounts and init runs | **Not verified** | The GSI is a raw ext4 `system.img`; the Android 17 vendor fstab mounts `/system` from a logical partition inside `super`. See [`GSI-BOOT.md`](GSI-BOOT.md) |
 | 3 | `system_server` stays up | **Not verified** | Blocked by 1 and 2 |
 | 4 | Lock screen and launcher | **Not verified** | Blocked by 1 and 2 |
@@ -49,7 +52,7 @@ emulator launch path are testable here; the Android UI is not.
 | 8 | Camera preview / photo / video | **Not verified** | Not implemented on the emulator backend; the old virtual-camera HAL belonged to the custom QEMU device |
 | 9 | Everything from inside the app | **Not verified** | Blocked by 1–8 |
 
-## Why the base did not boot here
+## Why the base did not boot
 
 The only real Android 17 ARM64 base is Google's emulator system image. It needs
 the `ranchu` machine and goldfish devices, so it must be run by Google's
@@ -72,9 +75,26 @@ WARNING | QEMU main loop exits abnormally with code 1
 build of `ranchu` has no PCI bus. The device set is chosen from the **host**
 architecture: on Apple Silicon the emulator asks for the arm64 device set
 (`virtio-*-device`), which is why the same code path is expected to work on the
-target Mac but cannot be exercised here. That expectation is **not** a
-verification. The `macos` CI job runs the real thing and its log is attached to
-the run.
+target Mac but cannot be exercised here.
+
+The arm64 macOS runner gets further: the emulator accepts the AVD, builds the
+QEMU command line, prints the full `androidboot.*` set and then stops because
+the runner is a VM without nested virtualisation:
+
+```
+INFO  | Found systemPath …/system-images/android-37.0/default/arm64-v8a/
+INFO  | emuglConfig_init: vulkan_mode_selected:lavapipe gles_mode_selected:swangle
+INFO  |   androidboot.qemu.avd_name=C17VM
+HVF error: HV_UNSUPPORTED
+qemu-system-aarch64-headless: failed to initialize HVF: Invalid argument
+WARNING | QEMU main loop exits abnormally with code 1
+```
+
+`EmulatorLauncher` now retries with `-accel off` (TCG) when it sees this, so the
+app degrades to software emulation on such hosts instead of stopping. A TCG
+boot of Android 17 was not observed to completion, so milestone 1 is still
+**Not verified**; on real Apple Silicon with Hypervisor.framework available the
+HVF path is the one that will run.
 
 The earlier plan — a bundled patched QEMU on `-M virt` — cannot work with this
 base: `virt` exposes `virtio-pci` and `virtio-mmio` at different addresses than

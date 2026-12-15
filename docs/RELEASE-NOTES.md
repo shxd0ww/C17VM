@@ -40,14 +40,31 @@ first. No Terminal, no Homebrew, no SDK manager.
   before any bytes are written (`need 2.37 GB, have 67.1 MB`).
 * `C17VM.app` and `C17VM.dmg` build on `macos-15` (arm64), the DMG verifies,
   and `c17vm-setup` runs from a copy installed out of the mounted DMG.
+* From that fresh DMG install the setup downloads the Android 17 base
+  (865,756,849 bytes in about 40 s) and the emulator (417,393,611 bytes in
+  about 17 s), verifies both SHA-256 values, extracts them into
+  `$RUNNER_TEMP/c17vm-home`, reports `base ready` / `emulator ready` and writes
+  `avd/C17VM.avd/config.ini`.
+* On a clean local home (`prepare all`) the same code path installs base,
+  emulator **and** the ColorOS GSI: `status` prints `base ready`,
+  `emulator ready`, `gsi ready`, the downloads directory is empty afterwards,
+  `gsi/…/system.img` is 6,851,592,192 bytes with ext4 magic `53ef`, and
+  `emulator/emulator` is executable.
 
 ## What still fails
 
-* **Android does not boot on the machine used for this work.** It is a Linux
-  x86_64 host without macOS, HVF or `/dev/kvm`. The emulator accepts the arm64
+* **Android does not boot on either machine used for this work.** The Linux
+  x86_64 host has no macOS, HVF or `/dev/kvm`; the emulator accepts the arm64
   image there but exits at `qemu-system-aarch64: PCI bus not available for hda`
   because the x86_64 build of `ranchu` has no PCI bus and the emulator always
-  emits `-soundhw`. Details and the exact log are in `docs/MILESTONES.md`.
+  emits `-soundhw`.
+* **The arm64 macOS runner cannot virtualise.** It is a VM without nested
+  virtualisation, so the emulator reaches QEMU and stops with
+  `HVF error: HV_UNSUPPORTED` / `failed to initialize HVF: Invalid argument`.
+  The app now retries with `-accel off` (TCG) in that case, but a TCG boot of
+  Android 17 was not observed to completion, so boot is **not** claimed. On a
+  real Apple Silicon Mac with Hypervisor.framework the HVF path is the one that
+  runs.
 * **The ColorOS GSI is not booted.** The GSI is a raw ext4 `system.img`, while
   the Android 17 vendor fstab mounts `/system` from a logical partition inside
   `super`. Mode "ColorOS 17 GSI" therefore refuses to start with an explanation
@@ -58,9 +75,8 @@ first. No Terminal, no Homebrew, no SDK manager.
   claimed.
 
 The `macos-15` CI job runs the same setup and a real base boot attempt on
-Apple Silicon; its `boot-logs` artifact contains `boot.log`, `kernel.log` and
-`logcat.log` for that run. Treat those logs, not this text, as the source of
-truth for whether the base boots.
+Apple Silicon; its `boot-logs` artifact contains `boot.log` for that run. Treat
+those logs, not this text, as the source of truth for whether the base boots.
 
 ## Install
 
