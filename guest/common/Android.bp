@@ -1,0 +1,10 @@
+cc_binary {
+    name: "c17vm-bridge",
+    vendor: true,
+    srcs: [
+        "c17vm_bridge.c",
+        "c17vm_events.c",
+    ],
+    cflags: ["-Wall", "-Wextra"],
+    init_rc: ["c17vm-bridge.rc"],
+}

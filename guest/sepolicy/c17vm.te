@@ -1,0 +1,39 @@
+# C17VM guest domains.
+#
+# Bring-up starts with androidboot.selinux=permissive. These rules are the
+# first pass for enforcing mode; they are intentionally narrow and untested.
+
+type c17vm, domain;
+type c17vm_exec, exec_type, vendor_file_type, file_type;
+type c17vm_data_file, file_type, data_file_type;
+type c17vm_share_file, file_type, data_file_type;
+
+init_daemon_domain(c17vm)
+
+# virtio-serial port used by the event bridge
+allow c17vm virtio_device:chr_file rw_file_perms;
+
+# sysfs scan for the port name
+allow c17vm sysfs:file r_file_perms;
+
+# /data/c17vm event files
+allow c17vm c17vm_data_file:dir create_dir_perms;
+allow c17vm c17vm_data_file:file create_file_perms;
+
+# host share (camera files)
+allow c17vm c17vm_share_file:dir r_dir_perms;
+allow c17vm c17vm_share_file:file r_file_perms;
+
+# fingerprint service writes its own event files
+type c17vm_fingerprint, domain;
+type c17vm_fingerprint_exec, exec_type, vendor_file_type, file_type;
+init_daemon_domain(c17vm_fingerprint)
+allow c17vm_fingerprint c17vm_data_file:dir create_dir_perms;
+allow c17vm_fingerprint c17vm_data_file:file create_file_perms;
+
+# camera shim
+type c17vm_camera, domain;
+type c17vm_camera_exec, exec_type, vendor_file_type, file_type;
+init_daemon_domain(c17vm_camera)
+allow c17vm_camera c17vm_data_file:dir r_dir_perms;
+allow c17vm_camera c17vm_data_file:file r_file_perms;

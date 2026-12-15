@@ -1,0 +1,76 @@
+name: Build C17VM
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # macos-15 is the arm64 (Apple Silicon) GitHub-hosted image.
+    runs-on: macos-15
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          uname -a
+          sw_vers
+          xcodebuild -version
+          swiftc --version
+          python3 --version
+
+      - name: Install build dependencies
+        run: |
+          brew install ninja meson pkg-config glib pixman
+          python3 -m pip install --user distlib
+
+      - name: Build patched QEMU
+        run: ./scripts/build-qemu.sh
+
+      - name: Build C17VM.app
+        run: ./scripts/build-app.sh
+
+      - name: Package C17VM.dmg
+        run: ./scripts/make-dmg.sh
+
+      - name: Verify bundle and signatures
+        run: |
+          set -e
+          file dist/C17VM.app/Contents/MacOS/C17VM
+          file dist/C17VM.app/Contents/Resources/qemu-system-aarch64
+          echo "--- app entitlements ---"
+          codesign -d --entitlements :- dist/C17VM.app
+          echo "--- qemu entitlements ---"
+          codesign -d --entitlements :- dist/C17VM.app/Contents/Resources/qemu-system-aarch64
+          codesign --verify --deep --strict --verbose=2 dist/C17VM.app
+          hdiutil verify dist/C17VM.dmg
+          ls -lh dist/C17VM.dmg
+
+      - name: Upload C17VM.dmg
+        uses: actions/upload-artifact@v4
+        with:
+          name: C17VM-dmg
+          path: dist/C17VM.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach DMG to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --title "C17VM $GITHUB_REF_NAME" --notes "Automated build of C17VM.app."
+          gh release upload "$GITHUB_REF_NAME" dist/C17VM.dmg --clobber

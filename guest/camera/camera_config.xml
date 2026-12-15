@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  C17VM virtual camera configuration.
+
+  Consumed by the guest camera bridge. Both cameras are virtual: the frame
+  source is the AOSP virtual_camera test pattern, or a file staged by the host
+  in /mnt/c17vm. No real camera hardware is used.
+-->
+<C17VMCamera>
+    <Camera id="0" facing="back" name="C17VM Virtual Rear">
+        <FrameSource default="test-pattern">
+            <Image path="/mnt/c17vm/camera.jpg"/>
+            <Video path="/mnt/c17vm/camera.mp4"/>
+        </FrameSource>
+        <Stream format="yuv420" width="1920" height="1080" fps="30"/>
+        <Stream format="jpeg" width="1920" height="1080"/>
+    </Camera>
+    <Camera id="1" facing="front" name="C17VM Virtual Front">
+        <FrameSource default="test-pattern">
+            <Image path="/mnt/c17vm/camera.jpg"/>
+            <Video path="/mnt/c17vm/camera.mp4"/>
+        </FrameSource>
+        <Stream format="yuv420" width="1280" height="720" fps="30"/>
+        <Stream format="jpeg" width="1280" height="720"/>
+    </Camera>
+</C17VMCamera>
