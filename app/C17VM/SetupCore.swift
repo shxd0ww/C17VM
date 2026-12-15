@@ -10,6 +10,7 @@ enum SetupError: LocalizedError {
     case notEnoughSpace(required: Int64, available: Int64)
     case missingFiles([String])
     case toolFailed(String, Int32)
+    case toolMissing(String)
     case cancelled
     case unsupportedHost(String)
 
@@ -33,6 +34,8 @@ enum SetupError: LocalizedError {
             return "The archive did not contain: \(files.joined(separator: ", "))."
         case .toolFailed(let tool, let code):
             return "\(tool) failed with exit code \(code)."
+        case .toolMissing(let tool):
+            return "\(tool) is missing. It ships with macOS; reinstall the command line tools."
         case .cancelled:
             return "Setup was cancelled."
         case .unsupportedHost(let message):
@@ -402,12 +405,24 @@ final class SetupCore {
         }
     }
 
+    static var unzipPath: String {
+        if let override = ProcessInfo.processInfo.environment["C17VM_UNZIP"],
+           !override.isEmpty, FileManager.default.isExecutableFile(atPath: override) {
+            return override
+        }
+        return "/usr/bin/unzip"
+    }
+
     /// Extraction of a 6.85 GB entry must not block the main actor.
     private func runUnzip(_ archive: URL, arguments: [String]) async throws {
+        let tool = Self.unzipPath
+        guard FileManager.default.isExecutableFile(atPath: tool) else {
+            throw SetupError.toolMissing(tool)
+        }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+                process.executableURL = URL(fileURLWithPath: tool)
                 process.arguments = arguments
                 process.standardOutput = FileHandle.nullDevice
                 process.standardError = FileHandle.nullDevice
