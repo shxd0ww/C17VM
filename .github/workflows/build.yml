@@ -44,8 +44,13 @@ jobs:
           ./dist/c17vm-setup verify gsi
           test -f "$C17VM_HOME/gsi/13919439e823d0df07cd644c15bf875d537fe2d2d139d62dbba19f29d1345552/system.img"
           # ext4 superblock magic at offset 1080
-          test "$(xxd -p -l 2 -s 1080 "$C17VM_HOME/gsi/13919439e823d0df07cd644c15bf875d537fe2d2d139d62dbba19f29d1345552/system.img")" = "53ef"
-          ./dist/c17vm-setup status
+          gsi_image="$C17VM_HOME/gsi/13919439e823d0df07cd644c15bf875d537fe2d2d139d62dbba19f29d1345552/system.img"
+          test "$(od -An -tx1 -j 1080 -N 2 "$gsi_image" | tr -d ' \n')" = "53ef"
+          # status exits 1 while base and emulator are missing; this job only
+          # proves the GSI.
+          status_out=$(./dist/c17vm-setup status || true)
+          echo "$status_out"
+          grep -q "gsi      ready" <<< "$status_out"
 
       - name: Reject a corrupted archive
         run: |
