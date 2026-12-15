@@ -1,0 +1,33 @@
+# C17VM vendor property overlay.
+#
+# Only values that are safe on a virtual device belong here. They make the
+# ColorOS framework find a plausible platform instead of failing on missing
+# MediaTek/OPPO defaults. See docs/FRAMEWORK-FIXES.md.
+
+# Identity of the virtual device
+ro.vendor.c17vm=1
+ro.product.vendor.name=c17vm
+ro.product.vendor.device=c17vm
+ro.product.vendor.model=C17VM Virtual Phone
+ro.product.vendor.brand=C17VM
+
+# Virtual camera provider aliasing (see guest/camera)
+persist.vendor.camera.provider.instance=oplus
+ro.vendor.camera.provider.instance=oplus
+persist.sys.camera.preload.permission=0
+
+# Virtual fingerprint
+persist.vendor.biometrics.fingerprint.virtual=1
+
+# MediaTek defaults expected by ColorOS framework paths. These are static
+# values, not hardware access.
+ro.mediatek.platform=MT6991
+ro.vendor.mediatek.platform=MT6991
+ro.mediatek.version.release=alps-mp-a17q2.mp1.tc16sp-pr1-V1
+
+# Graphics: virtio-gpu first, software rendering
+ro.hardware.egl=angle
+ro.hardware.vulkan=angle
+
+# Audio: USB headset only
+persist.vendor.audio.usb_only=1

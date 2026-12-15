@@ -1,0 +1,14 @@
+# C17VM init overlay.
+
+on early-init
+    mkdir /mnt/c17vm 0775 system system
+    mkdir /data/c17vm 0770 system system
+    mkdir /data/c17vm/finger 0770 system system
+    mkdir /data/c17vm/camera 0770 system system
+
+on late-init
+    # Host share (virtio-9p). Read-only: the host stages camera files here.
+    mount 9p c17vm_share /mnt/c17vm 9p ro,trans=virtio,version=9p2000.L wait
+
+on property:sys.boot_completed=1
+    setprop persist.sys.camera.preload.permission 0

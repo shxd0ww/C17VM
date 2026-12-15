@@ -1,0 +1,9 @@
+service c17vm-oplus-camera-shim /vendor/bin/hw/c17vm-oplus-camera-shim
+    class hal
+    user system
+    group system
+    oneshot
+    disabled
+
+on property:sys.boot_completed=1
+    start c17vm-oplus-camera-shim

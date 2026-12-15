@@ -1,0 +1,38 @@
+# Imported locally by the app -- never commit these
+*.zip
+*.img
+*.qcow2
+*.raw
+*.dmg
+*.vmdk
+gsi/
+images/
+base/
+vendor.img
+vbmeta.img
+boot.img
+
+# Build output
+build/
+build-*/
+DerivedData/
+*.o
+*.a
+*.dylib
+*.so
+*.app/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+dist/
+
+# QEMU source checkout created by scripts/build-qemu.sh
+qemu/
+qemu-*/
+
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.venv/

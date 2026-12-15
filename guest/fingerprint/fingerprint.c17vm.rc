@@ -1,0 +1,11 @@
+service c17vm-fingerprint /vendor/bin/hw/vendor.oplus.hardware.biometrics.fingerprint@2.1-service-c17vm
+    class hal
+    user system
+    group system
+    capabilities SYS_NICE
+    oneshot
+    disabled
+    interface vendor.oplus.hardware.biometrics.fingerprint@2.1::IBiometricsFingerprint default
+
+on property:sys.boot_completed=1
+    start c17vm-fingerprint

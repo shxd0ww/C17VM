@@ -1,0 +1,5 @@
+/vendor/bin/c17vm-bridge                        u:object_r:c17vm_exec:s0
+/vendor/bin/hw/vendor\.oplus\.hardware\.biometrics\.fingerprint@2\.1-service-c17vm u:object_r:c17vm_fingerprint_exec:s0
+/vendor/bin/hw/c17vm-oplus-camera-shim          u:object_r:c17vm_camera_exec:s0
+/data/c17vm(/.*)?                               u:object_r:c17vm_data_file:s0
+/mnt/c17vm(/.*)?                                u:object_r:c17vm_share_file:s0
