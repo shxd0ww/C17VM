@@ -13,6 +13,10 @@ concurrency:
 permissions:
   contents: write
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   # The GSI is 3.4 GB compressed and 6.85 GB extracted. A Linux runner has the
   # disk headroom, and the setup engine is platform independent, so the GSI
@@ -113,6 +117,11 @@ jobs:
           export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
           APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
           "$APP" paths
+          set +e
+          "$APP" prepare base
+          echo "prepare base exit: $?"
+          set -e
+          find "$C17VM_HOME" -maxdepth 4 | head -30
           "$APP" prepare base
           "$APP" prepare emulator
           "$APP" verify base

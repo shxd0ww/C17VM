@@ -24,6 +24,11 @@ func spinRunLoop(seconds: TimeInterval) {
     RunLoop.main.run(until: Date().addingTimeInterval(seconds))
 }
 
+func freeSpaceText() -> String {
+    let free = SetupCore.freeSpace(at: paths.root)
+    return free < 0 ? "unknown" : human(free)
+}
+
 func human(_ bytes: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
 }
@@ -50,11 +55,11 @@ case "paths":
     print("emulator:   \(paths.emulatorBinary.path)")
     print("gsi:        \(SetupCatalog.gsi.installPath(paths).path)")
     print("logs:       \(paths.logsDir.path)")
-    print("free disk:  \(human(SetupCore.freeSpace(at: paths.root)))")
+    print("free disk:  \(freeSpaceText())")
 
 case "status":
     print("C17VM storage: \(paths.root.path)")
-    print("free disk: \(human(SetupCore.freeSpace(at: paths.root)))")
+    print("free disk: \(freeSpaceText())")
     for item in SetupItem.allCases { describe(core, item) }
     exit(core.allReady ? 0 : 1)
 
@@ -69,7 +74,12 @@ case "prepare":
         usage()
     }
     for item in items {
+        let artifact = SetupCatalog.artifact(for: item)
         print("==> \(item.title)")
+        print("    url:     \(artifact.url.absoluteString)")
+        print("    size:    \(artifact.size) bytes")
+        print("    archive: \(paths.artifactFile(item.rawValue).path)")
+        fflush(stdout)
         do {
             try await core.prepare(item) { progress in
                 let percent = Int(progress.fraction * 100)
@@ -78,7 +88,9 @@ case "prepare":
                 print("    \(percent)% \(progress.message)\(speed)")
                 fflush(stdout)
             }
-            print("    done")
+            let state = core.itemState(item)
+            print("    done (\(state.status) \(state.message))")
+            fflush(stdout)
         } catch {
             FileHandle.standardError.write(Data("    failed: \(error.localizedDescription)\n".utf8))
             exit(1)

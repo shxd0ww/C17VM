@@ -350,17 +350,26 @@ final class SetupCore {
             let existing = (try? part.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
             required = max(0, artifact.size - existing) + 1_500_000_000
         }
-        guard available >= required else {
+        guard available < 0 || available >= required else {
             throw SetupError.notEnoughSpace(required: required, available: available)
         }
     }
 
+    /// Returns -1 when the volume cannot be queried (for example because the
+    /// directory does not exist yet).
     static func freeSpace(at url: URL) -> Int64 {
-        if let attributes = try? FileManager.default.attributesOfFileSystem(forPath: url.path),
-           let free = attributes[.systemFreeSize] as? NSNumber {
-            return free.int64Value
+        let fm = FileManager.default
+        var candidate = url
+        while !fm.fileExists(atPath: candidate.path) {
+            let parent = candidate.deletingLastPathComponent()
+            if parent.path == candidate.path { return -1 }
+            candidate = parent
         }
-        return 0
+        guard let attributes = try? fm.attributesOfFileSystem(forPath: candidate.path),
+              let free = attributes[.systemFreeSize] as? NSNumber else {
+            return -1
+        }
+        return free.int64Value
     }
 
     static func hasGPT(_ url: URL) -> Bool {
