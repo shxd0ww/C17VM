@@ -177,10 +177,10 @@ final class VNCClient {
 
     private func loop() throws {
         while running {
-            guard let typeByte = readExact(1) else { break }
+            guard let typeByte = readExact(1) else { throw VNCError.protocolError }
             switch typeByte[0] {
             case 0:
-                guard let pad = readExact(1), let nData = readExact(2) else { break }
+                guard let pad = readExact(1), let nData = readExact(2) else { throw VNCError.protocolError }
                 _ = pad
                 let rectCount = Int(be16(nData, 0))
                 for _ in 0..<rectCount {
@@ -200,13 +200,13 @@ final class VNCClient {
                 emitFrame()
                 requestUpdate(incremental: true)
             case 1:
-                guard let hdr = readExact(5) else { break }
+                guard let hdr = readExact(5) else { throw VNCError.protocolError }
                 let colors = Int(be16(hdr, 3))
                 _ = readExact(colors * 6)
             case 2:
                 continue
             case 3:
-                guard let hdr = readExact(7) else { break }
+                guard let hdr = readExact(7) else { throw VNCError.protocolError }
                 _ = readExact(Int(be32(hdr, 3)))
             default:
                 throw VNCError.protocolError
