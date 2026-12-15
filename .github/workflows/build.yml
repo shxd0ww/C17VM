@@ -50,6 +50,10 @@ jobs:
           set -e
           file dist/C17VM.app/Contents/MacOS/C17VM
           file dist/C17VM.app/Contents/Resources/qemu-system-aarch64
+          echo "--- bundled frameworks ---"
+          ls -lh dist/C17VM.app/Contents/Frameworks || true
+          echo "--- qemu load commands ---"
+          otool -L dist/C17VM.app/Contents/Resources/qemu-system-aarch64 | head -25
           echo "--- app entitlements ---"
           codesign -d --entitlements :- dist/C17VM.app
           echo "--- qemu entitlements ---"
@@ -57,6 +61,19 @@ jobs:
           codesign --verify --deep --strict --verbose=2 dist/C17VM.app
           hdiutil verify dist/C17VM.dmg
           ls -lh dist/C17VM.dmg
+
+      - name: Smoke-test the bundled QEMU
+        run: |
+          set -e
+          QEMU=dist/C17VM.app/Contents/Resources/qemu-system-aarch64
+          "$QEMU" --version
+          "$QEMU" -M virt -m 256 -device virtio-gpu-pci \
+            -display none -vnc 127.0.0.1:5 -monitor none &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 3
+          python3 tools/test-rfb.py --port 5905
+          kill "$pid"
 
       - name: Upload C17VM.dmg
         uses: actions/upload-artifact@v4
