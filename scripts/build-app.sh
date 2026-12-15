@@ -34,6 +34,9 @@ if [[ -x "$QEMU_DIR/qemu-system-aarch64" ]]; then
     cp "$QEMU_DIR/qemu-system-aarch64" "$RES/"
     cp "$QEMU_DIR/qemu-img" "$RES/" 2>/dev/null || true
     cp "$QEMU_DIR/COPYING.qemu" "$RES/" 2>/dev/null || true
+    if [[ -d "$QEMU_DIR/qemu-data" ]]; then
+        cp -R "$QEMU_DIR/qemu-data" "$RES/"
+    fi
 else
     echo "warning: dist/qemu not found; run scripts/build-qemu.sh first." >&2
 fi

@@ -62,4 +62,12 @@ else
 fi
 cp "$SRC/build/qemu-img" "$DIST/"
 cp "$ROOT/qemu-patches/COPYING" "$DIST/COPYING.qemu"
+
+# QEMU needs its option ROMs (for example efi-virtio.rom) and VNC keymaps at
+# runtime. The -L argument points the bundled binary at this directory.
+mkdir -p "$DIST/qemu-data"
+for f in "$SRC"/pc-bios/*.rom "$SRC"/pc-bios/*.bin "$SRC"/pc-bios/*.ndrv "$SRC"/pc-bios/*.dtb; do
+    cp "$f" "$DIST/qemu-data/"
+done
+cp -R "$SRC/pc-bios/keymaps" "$DIST/qemu-data/"
 echo "Done: $DIST/qemu-system-aarch64"

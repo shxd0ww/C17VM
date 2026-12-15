@@ -68,6 +68,7 @@ jobs:
           QEMU=dist/C17VM.app/Contents/Resources/qemu-system-aarch64
           "$QEMU" --version
           "$QEMU" -M virt -m 256 -device virtio-gpu-pci \
+            -L dist/C17VM.app/Contents/Resources/qemu-data \
             -display none -vnc 127.0.0.1:5 -monitor none &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT

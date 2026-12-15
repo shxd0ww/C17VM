@@ -38,6 +38,7 @@ fi
 
 exec "$QEMU" \
     -machine virt,highmem=on,accel=hvf \
+    -L "$(dirname "$QEMU")/qemu-data" \
     -cpu host -smp 4 -m 4096 \
     -kernel "$BASE/kernel" \
     -append "console=ttyAMA0 earlycon=pl011,0x9000000 androidboot.hardware=cutf_cvm androidboot.selinux=permissive androidboot.verifiedbootstate=orange androidboot.force_normal_boot=1 loglevel=7" \
