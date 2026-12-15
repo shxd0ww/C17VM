@@ -153,31 +153,70 @@ final class EmulatorLauncher {
         try prepareAVD(paths: paths, config: config)
         display = displayNumber
 
-        try launch(paths: paths, port: displayNumber, wipeData: wipeData, vnc: true,
-                   accelOff: false, notifyExit: false)
-        settle()
-        if !(process?.isRunning ?? false) {
-            if logContains("HVF") || logContains("HV_UNSUPPORTED") {
-                // Nested virtualisation is unavailable (for example inside a
-                // VM). TCG still boots, but slowly.
-                onLog?("Hardware virtualisation is unavailable; retrying with software emulation. This is slow.")
-                try launch(paths: paths, port: displayNumber, wipeData: wipeData, vnc: true,
-                           accelOff: true, notifyExit: false)
-                settle()
+        // The screen is read over QEMU's VNC server, which only works with
+        // "-gpu guest". Software rendering keeps the host GPU but cannot be
+        // seen, so it is the fallback. Each attempt may also have to fall back
+        // from HVF to TCG when the host is itself a VM.
+        let plans: [(gpu: String, vnc: Bool)] = [("guest", true),
+                                                ("swiftshader_indirect", false)]
+        var accelOff = false
+        var running = false
+        for plan in plans {
+            running = try attempt(plan: plan, paths: paths, port: displayNumber,
+                                  wipeData: wipeData, accelOff: &accelOff)
+            if running { break }
+            if plan.vnc {
+                onLog?("VNC passthrough unavailable; continuing without a screen.")
             }
-            if !(process?.isRunning ?? false) {
-                // Some builds refuse QEMU's -vnc passthrough. Boot anyway; the
-                // screen is then unavailable but the logs are not.
-                onLog?("VNC passthrough unavailable; restarting the emulator without a screen.")
-                try launch(paths: paths, port: displayNumber, wipeData: wipeData, vnc: false,
-                           accelOff: false, notifyExit: true)
-            } else {
-                wireExit()
-            }
-        } else {
+        }
+        if running {
             wireExit()
+        } else {
+            // Let the caller observe the final exit instead of a silent stop.
+            try launch(paths: paths, port: displayNumber, wipeData: wipeData,
+                       gpu: "swiftshader_indirect", vnc: false, accelOff: accelOff,
+                       notifyExit: true)
         }
         return port
+    }
+
+    /// Launches one configuration and retries it with TCG when the host has no
+    /// hypervisor. Returns true when the emulator survived the settle window.
+    private func attempt(plan: (gpu: String, vnc: Bool), paths: AppPaths, port: Int,
+                         wipeData: Bool, accelOff: inout Bool) throws -> Bool {
+        let offset = logSize()
+        try launch(paths: paths, port: port, wipeData: wipeData, gpu: plan.gpu,
+                   vnc: plan.vnc, accelOff: accelOff, notifyExit: false)
+        settle()
+        if process?.isRunning ?? false { return true }
+
+        let tail = logTail(from: offset)
+        guard !accelOff, tail.contains("HVF") || tail.contains("HV_UNSUPPORTED") else {
+            return false
+        }
+        onLog?("Hardware virtualisation is unavailable; retrying with software emulation. This is slow.")
+        accelOff = true
+        try launch(paths: paths, port: port, wipeData: wipeData, gpu: plan.gpu,
+                   vnc: plan.vnc, accelOff: true, notifyExit: false)
+        settle()
+        return process?.isRunning ?? false
+    }
+
+    private func logSize() -> Int {
+        guard let url = emulatorLogURL,
+              let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int
+        else { return 0 }
+        return size
+    }
+
+    private func logTail(from offset: Int) -> String {
+        guard let url = emulatorLogURL, let handle = try? FileHandle(forReadingFrom: url) else {
+            return ""
+        }
+        defer { try? handle.close() }
+        try? handle.seek(toOffset: UInt64(offset))
+        let data = (try? handle.readToEnd()) ?? Data()
+        return String(decoding: data, as: UTF8.self)
     }
 
     private func settle() {
@@ -187,19 +226,13 @@ final class EmulatorLauncher {
         }
     }
 
-    private func logContains(_ needle: String) -> Bool {
-        guard let url = emulatorLogURL,
-              let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
-        return text.contains(needle)
-    }
-
     private func wireExit() {
         process?.terminationHandler = { [weak self] proc in
             self?.onExit?(proc.terminationStatus)
         }
     }
 
-    private func launch(paths: AppPaths, port: Int, wipeData: Bool, vnc: Bool,
+    private func launch(paths: AppPaths, port: Int, wipeData: Bool, gpu: String, vnc: Bool,
                         accelOff: Bool, notifyExit: Bool) throws {
         var args = [
             "-avd", "C17VM",
@@ -207,7 +240,7 @@ final class EmulatorLauncher {
             "-no-snapshot",
             "-no-metrics",
             "-no-boot-anim",
-            "-gpu", "swiftshader_indirect",
+            "-gpu", gpu,
             "-show-kernel",
             "-logcat-output", paths.logcatURL.path,
             "-port", "5554",
