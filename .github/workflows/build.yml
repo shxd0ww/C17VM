@@ -127,7 +127,10 @@ jobs:
           "$APP" prepare emulator
           "$APP" verify base
           "$APP" verify emulator
-          "$APP" status
+          # status exits 1 while the GSI is missing; the GSI is verified on Linux.
+          "$APP" status || true
+          "$APP" status | grep -q "base     ready"
+          "$APP" status | grep -q "emulator ready"
           test -x "$C17VM_HOME/emulator/emulator"
           test -f "$C17VM_HOME/system-images/android-37.0/default/arm64-v8a/system.img"
           # The AVD the app writes must be accepted by the emulator.
