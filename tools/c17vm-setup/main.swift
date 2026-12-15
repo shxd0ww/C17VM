@@ -73,8 +73,10 @@ case "prepare":
     } else {
         usage()
     }
+    FileHandle.standardError.write(Data("prepare: target=\(target) items=\(items.count)\n".utf8))
     for item in items {
         let artifact = SetupCatalog.artifact(for: item)
+        FileHandle.standardError.write(Data("prepare: start \(item.rawValue)\n".utf8))
         print("==> \(item.title)")
         print("    url:     \(artifact.url.absoluteString)")
         print("    size:    \(artifact.size) bytes")
@@ -89,6 +91,7 @@ case "prepare":
                 fflush(stdout)
             }
             let state = core.itemState(item)
+            FileHandle.standardError.write(Data("prepare: finished \(state.status)\n".utf8))
             print("    done (\(state.status) \(state.message))")
             fflush(stdout)
         } catch {

@@ -121,7 +121,8 @@ jobs:
           "$APP" prepare base
           echo "prepare base exit: $?"
           set -e
-          find "$C17VM_HOME" -maxdepth 4 | head -30
+          find "$C17VM_HOME" -maxdepth 4 | head -30 || true
+          ls -la "$C17VM_HOME" || true
           "$APP" prepare base
           "$APP" prepare emulator
           "$APP" verify base
