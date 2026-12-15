@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import Combine
 import AppKit
+import CoreGraphics
 
 enum VMState: String {
     case idle

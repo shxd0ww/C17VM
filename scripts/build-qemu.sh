@@ -30,8 +30,11 @@ for patch_file in "$ROOT"/qemu-patches/*.patch; do
     if patch -p1 -d "$SRC" --dry-run --forward <"$patch_file" >/dev/null 2>&1; then
         echo "    $(basename "$patch_file")"
         patch -p1 -d "$SRC" --forward <"$patch_file"
-    else
+    elif patch -p1 -d "$SRC" -R --dry-run <"$patch_file" >/dev/null 2>&1; then
         echo "    $(basename "$patch_file") (already applied)"
+    else
+        echo "error: $(basename "$patch_file") does not apply cleanly" >&2
+        exit 1
     fi
 done
 

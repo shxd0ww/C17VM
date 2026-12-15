@@ -42,9 +42,9 @@ elif [[ -n "${C17VM_BASE_URL:-}" ]]; then
     if [[ -f "$tmp/out/kernel" ]]; then
         cp -R "$tmp/out/." "$BASE/"
     else
-        sub="$(find "$tmp/out" -maxdepth 2 -name kernel -printf '%h\n' | head -1)"
-        [[ -n "$sub" ]] || { echo "error: kernel not found in archive" >&2; exit 1; }
-        cp -R "$sub/." "$BASE/"
+        kernel_path="$(find "$tmp/out" -maxdepth 2 -name kernel | head -1)"
+        [[ -n "$kernel_path" ]] || { echo "error: kernel not found in archive" >&2; exit 1; }
+        cp -R "$(dirname "$kernel_path")/." "$BASE/"
     fi
     rm -rf "$tmp"
 else
