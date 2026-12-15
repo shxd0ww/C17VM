@@ -26,7 +26,7 @@ phone. QEMU is bundled inside the app; users never install it separately.
 | `qemu-patches/` | QEMU patch series. `0001` adds a **USB audio capture endpoint** (microphone) to `usb-audio`, which upstream only does playback. Includes QEMU's `COPYING` (GPLv2). |
 | `guest/` | Android-side virtual device support: fingerprint HAL stub, camera HAL wiring, virtio-serial event transport, init `.rc`, sepolicy, properties. |
 | `scripts/` | `build-qemu.sh` (macOS, HVF), `build-app.sh` (swiftc + `.app` bundle), `make-dmg.sh`, `fetch-base.sh`, `run-qemu.sh`; `guest/apply-overlay.sh` pushes guest artifacts over adb. |
-| `tools/` | `inspect-gsi.py` reproduces the GSI hash + contents inspection. |
+| `tools/` | `inspect-gsi.py` reproduces the GSI hash + contents inspection; `test-rfb.py` validates the RFB assumptions used by the embedded display client. |
 | `docs/` | GSI inspection record, architecture, framework-fix list, per-milestone status, audio/camera/fingerprint notes. |
 
 ---
@@ -158,6 +158,10 @@ Verified in the authoring environment (Linux x86_64):
 2. `qemu-patches/0001` applies to QEMU 9.2.3, `qemu-system-aarch64` **builds
    cleanly**, and the patched `usb-audio` device **instantiates** on `qemu-xhci`.
 3. `virtio-multitouch` and `virtio-keyboard` exist in the chosen QEMU baseline.
+4. The RFB 3.8 assumptions used by the embedded display client — protocol
+   version, `None` security, 24-byte ServerInit, 32 bpp true-colour pixel
+   format with shifts `(16,8,0)`, and a Raw framebuffer update — were validated
+   against the patched QEMU's own VNC server with `tools/test-rfb.py`.
 
 Not verified anywhere yet:
 

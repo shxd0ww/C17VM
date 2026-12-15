@@ -17,6 +17,7 @@ Legend:
 | --- | --- | --- | --- |
 | 0 | GSI inspected, hash recorded | **Verified** | `tools/inspect-gsi.py` |
 | 0b | Patched QEMU builds; `usb-audio` instantiates | **Verified** | `scripts/build-qemu.sh`; `qemu-system-aarch64 -device usb-audio -device qemu-xhci` |
+| 0c | RFB 3.8 handshake + Raw framebuffer update match the embedded client | **Verified** | `tools/test-rfb.py --port 5905` against `qemu-system-aarch64 -display none -vnc 127.0.0.1:5` |
 | 1 | Android 17 virtual base boots on patched QEMU | **Not verified** | `qemu-system-aarch64 … -serial file:serial.log`; expect `init: init first stage started` then `init: Starting service 'zygote'` |
 | 2 | GSI mounts and init runs | **Not verified** | serial log shows `/system` mounted and `init` second stage; `adb shell getprop ro.build.version.sdk` → `37` |
 | 3 | `system_server` stays up, no bootloop | **Not verified** | `adb shell pidof system_server` twice 60 s apart; `adb logcat -b crash` empty; `dumpsys activity` responds |
