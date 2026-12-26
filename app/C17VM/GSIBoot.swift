@@ -12,7 +12,10 @@ struct SuperManifest: Codable {
 /// a copy of the base's kernel, ramdisk, vendor and key, plus a `system.img`
 /// that is a super partition containing the GSI byte for byte.
 enum GSIBoot {
-    static let linkedFiles = ["kernel-ranchu", "ramdisk.img", "vendor.img", "encryptionkey.img"]
+    // userdata.img is what the emulator copies to userdata-qemu.img on first
+    // boot; without it QEMU stops with "Could not open …/userdata-qemu.img".
+    static let linkedFiles = ["kernel-ranchu", "ramdisk.img", "vendor.img",
+                              "encryptionkey.img", "userdata.img"]
     static let copiedFiles = ["build.prop", "kernel_cmdline.txt", "advancedFeatures.ini",
                               "VerifiedBootParams.textproto"]
 

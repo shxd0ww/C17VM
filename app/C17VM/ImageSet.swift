@@ -130,7 +130,26 @@ enum ImageSet {
     }
 
     static func gsiChecks(paths: AppPaths) -> [Check] {
-        gsiRequirements.map { check($0, paths: paths) }
+        var checks = gsiRequirements.map { check($0, paths: paths) }
+        checks.append(bootFileCheck(paths: paths))
+        return checks
+    }
+
+    /// The emulator needs every file from GSIBoot.linkedFiles in the GSI system
+    /// image directory. A missing userdata.img stops QEMU with "Could not open
+    /// …/userdata-qemu.img", which used to surface only after the launch.
+    static func bootFileCheck(paths: AppPaths) -> Check {
+        let fm = FileManager.default
+        let missing = GSIBoot.linkedFiles.filter {
+            !fm.fileExists(atPath: paths.gsiSystemImageDir.appendingPathComponent($0).path)
+        }
+        let detail = missing.isEmpty
+            ? "Kernel, ramdisk, vendor, encryption key and userdata are in place."
+            : "Missing from the GSI folder: \(missing.joined(separator: ", "))."
+        return Check(role: .gsiSystem, title: "Shared boot files for the GSI",
+                     path: paths.gsiSystemImageDir,
+                     status: missing.isEmpty ? .ok : .missing,
+                     detail: detail, isRequired: true)
     }
 
     static func toolChecks(paths: AppPaths) -> [Check] {

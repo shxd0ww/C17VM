@@ -178,7 +178,9 @@ struct C17VMSetup {
             let seconds = arguments.count > 1 ? (Int(arguments[1]) ?? 900) : 900
             let launcher = EmulatorLauncher()
             var markers = Set<String>()
+            var guestLines = 0
             launcher.onLog = { line in
+                guestLines += 1
                 print(line)
                 fflush(stdout)
                 for marker in ["init: init first stage started", "init: Starting service 'zygote'",
@@ -198,12 +200,32 @@ struct C17VMSetup {
                 let port = try launcher.start(mode: bootMode, paths: paths,
                                               config: DeviceConfig())
                 print("boot: emulator started (console port \(port)), waiting up to \(seconds)s")
-                let deadline = Date().addingTimeInterval(Double(seconds))
+                fflush(stdout)
+                // The wait and the shutdown are both bounded; the watchdog only
+                // fires if something below blocks, and says so in the log.
+                let started = Date()
+                DispatchQueue.global().asyncAfter(deadline: .now() + Double(seconds) + 90) {
+                    print("boot: watchdog fired after \(seconds + 90)s; exiting")
+                    fflush(stdout)
+                    exit(2)
+                }
+                let deadline = started.addingTimeInterval(Double(seconds))
+                var nextReport = started.addingTimeInterval(30)
                 while Date() < deadline && launcher.isRunning {
                     spinRunLoop(seconds: 1)
+                    if Date() >= nextReport {
+                        nextReport = Date().addingTimeInterval(30)
+                        let elapsed = Int(Date().timeIntervalSince(started))
+                        print("boot: \(elapsed)s/\(seconds)s, \(guestLines) console lines, "
+                              + "emulator \(launcher.isRunning ? "running" : "exited")")
+                        fflush(stdout)
+                    }
                     if markers.contains("init: Starting service 'surfaceflinger'") { break }
                 }
+                print("boot: stopping")
+                fflush(stdout)
                 launcher.stop()
+                print("boot: stopped after \(Int(Date().timeIntervalSince(started)))s")
                 print("boot: markers: " + markers.sorted().joined(separator: ", "))
                 exit(markers.isEmpty ? 1 : 0)
             } catch {

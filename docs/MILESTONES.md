@@ -176,13 +176,48 @@ qemu-system-aarch64-headless: failed to initialize HVF: Invalid argument
 WARNING | QEMU main loop exits abnormally with code 1
 ```
 
-`EmulatorLauncher` now retries with `-accel off` and
-`ANDROID_I_WANT_MY_TCG=yes` when it sees this, so the app degrades to software
-emulation on such hosts instead of stopping; the emulator's own gate is
-`ERROR | Software CPU emulation (-accel off) is not supported … (or set
-ANDROID_I_WANT_MY_TCG=yes …)`. A TCG boot of Android 17 was not observed to
-completion, so milestone 1 is still **Not verified**; on real Apple Silicon with
-Hypervisor.framework available the HVF path is the one that will run.
+`EmulatorLauncher` retries with `-accel off` and `ANDROID_I_WANT_MY_TCG=yes`
+when it sees this, and the retry does start the kernel. From run
+[51929161844](https://github.com/shxd0ww/C17VM/actions/runs/51929161844), the
+`boot-base.log` shows the retry taking over and Android's `init` running:
+
+```
+INFO  | Feature 'HVF' (4) is overridden to 'disabled'
+[    2.794044][    T1] init: init first stage started!
+```
+
+Software emulation is roughly **180× slower** on that runner: after 900 s of wall
+clock the guest clock had only reached 4.94 s (the last kernel timestamp in the
+log), and the process was still printing kernel messages when the job killed it.
+A full Android 17 userspace boot at that rate needs hours, so the base reaches
+`init` but not `zygote` or `surfaceflinger` inside a CI window. Milestone 1 is
+therefore **partly verified**: the same command line, image and AVD start a
+kernel; what is unproven is the GUI boot, which needs Hypervisor.framework.
+
+Two bugs came out of that same log:
+
+* The retry's failure was reported as "This Mac cannot virtualise an arm64
+  guest", although HVF had been disabled successfully and the retry died for a
+  different reason. The check read the whole log, including the first attempt's
+  `HVF error`. It now reads only the bytes written after the retry began.
+* The console arrived chopped (`init: init first stage s` + `tarted!` on the next
+  line) because each pipe chunk was split on newlines with no carry-over. Lines
+  are now buffered per pipe, which is also what makes marker detection work.
+
+The GSI attempt in that run failed in 10 s with
+
+```
+qemu-system-aarch64-headless: Could not open
+  …/avd/../avd/C17VM-GSI.avd/userdata-qemu.img: No such file or directory
+```
+
+The GSI system image directory was seeded with `kernel-ranchu`, `ramdisk.img`,
+`vendor.img` and `encryptionkey.img` but not `userdata.img`, which is the file
+the emulator copies to create `userdata-qemu.img`. `GSIBoot.linkedFiles` now
+includes it, and the GSI checklist has a "Shared boot files for the GSI" row so
+a missing file is reported before a launch instead of by QEMU. Verified here:
+with the file removed the checklist says "Missing from the GSI folder:
+userdata.img" and blocks the boot; with it present the row is `OK`.
 
 The screen path has its own problem, recorded here because it affects
 milestone 4:
@@ -206,8 +241,9 @@ logical partition inside `super`. The kernel also has no `virtio_blk`,
 
 ## What must be true before a milestone can be marked verified
 
-* A macOS arm64 machine (or the `macos-15` CI job) must reach
-  `init: init first stage started` and `init: Starting service 'zygote'`.
+* A macOS arm64 machine must reach `init: init first stage started` (reached
+  under TCG on the `macos-15` runner) and `init: Starting service 'zygote'`
+  (not reached; it needs Hypervisor.framework).
 * The GSI step needs a `super` image containing the GSI as a logical `system`
   partition; until then mode "ColorOS 17 GSI" refuses to start with an explicit
   error instead of showing a black screen.

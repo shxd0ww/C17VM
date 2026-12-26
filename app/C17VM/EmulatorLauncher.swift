@@ -84,6 +84,7 @@ final class EmulatorLauncher {
     private var errPipe: Pipe?
     private var logHandle: FileHandle?
     private var emulatorLogURL: URL?
+    private var lineBuffers: [ObjectIdentifier: String] = [:]
     private(set) var avdName = "C17VM"
     private(set) var lastArguments: [String] = []
     private(set) var usedSoftwareEmulation = false
@@ -227,11 +228,12 @@ final class EmulatorLauncher {
         }
         onLog?("Hardware virtualisation is unavailable; retrying with software emulation. This is slow.")
         killOrphans()
+        let retryFrom = logSize
         usedSoftwareEmulation = true
         try launch(mode: mode, paths: paths, config: config, wipeData: wipeData, notifyExit: true)
         settle()
         if process?.isRunning ?? false { return 5554 }
-        let retryTail = logTail(from: 0)
+        let retryTail = logTail(from: retryFrom)
         if retryTail.contains("HV_UNSUPPORTED") || retryTail.contains("HVF error") {
             throw EmulatorError.noHypervisor(Self.hypervisorSupport() ?? "kern.hv_support unknown")
         }
@@ -242,6 +244,13 @@ final class EmulatorLauncher {
     /// The line that explains a failure, not the first line that mentions
     /// "error": the emulator always prints a harmless
     /// `Unable to connect to adb daemon on port: 5037` before it starts QEMU.
+    /// Bytes written to the emulator log so far.
+    var logSize: Int {
+        guard let url = emulatorLogURL else { return 0 }
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+        return values?.fileSize ?? 0
+    }
+
     static func fatalDiagnostic(in log: String) -> String? {
         let lines = log.split(separator: "\n").map {
             $0.trimmingCharacters(in: .whitespaces)
@@ -341,13 +350,24 @@ final class EmulatorLauncher {
         let header = "=== emulator \(args.joined(separator: " "))\n"
         logHandle?.write(Data(header.utf8))
 
+        // A chunk does not end on a line boundary, so partial lines are kept
+        // per pipe and only whole lines are reported. Without this the kernel
+        // console arrived chopped ("init: init first stage s") and marker
+        // detection missed it.
         func pump(_ pipe: Pipe) {
+            let key = ObjectIdentifier(pipe)
             pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
                 let data = handle.availableData
-                guard !data.isEmpty else { return }
-                self?.logHandle?.write(data)
+                guard !data.isEmpty, let self else { return }
+                self.logHandle?.write(data)
                 guard let text = String(data: data, encoding: .utf8) else { return }
-                text.split(separator: "\n").forEach { self?.onLog?(String($0)) }
+                var buffer = self.lineBuffers[key] ?? ""
+                buffer += text
+                let parts = buffer.split(separator: "\n", omittingEmptySubsequences: false)
+                self.lineBuffers[key] = parts.last.map(String.init) ?? ""
+                for line in parts.dropLast() {
+                    self.onLog?(String(line))
+                }
             }
         }
         pump(outPipe)
