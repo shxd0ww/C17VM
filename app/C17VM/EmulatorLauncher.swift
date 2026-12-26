@@ -226,6 +226,7 @@ final class EmulatorLauncher {
                 ?? "the emulator exited during start-up")
         }
         onLog?("Hardware virtualisation is unavailable; retrying with software emulation. This is slow.")
+        killOrphans()
         usedSoftwareEmulation = true
         try launch(mode: mode, paths: paths, config: config, wipeData: wipeData, notifyExit: true)
         settle()
@@ -292,6 +293,7 @@ final class EmulatorLauncher {
 
     private func launch(mode: BootMode, paths: AppPaths, config: DeviceConfig, wipeData: Bool,
                         notifyExit: Bool) throws {
+        avdName = mode.avdName
         var args = launchArguments(mode: mode, paths: paths, config: config)
         if wipeData { args.append("-wipe-data") }
         lastArguments = args
@@ -360,11 +362,47 @@ final class EmulatorLauncher {
         if process.isRunning {
             kill(process.processIdentifier, SIGKILL)
         }
+        killOrphans()
         outPipe?.fileHandleForReading.readabilityHandler = nil
         errPipe?.fileHandleForReading.readabilityHandler = nil
         try? logHandle?.close()
         logHandle = nil
         self.process = nil
+    }
+
+    /// The `emulator` binary execs `qemu-system-aarch64-headless`, and that
+    /// child can outlive its launcher. A surviving child keeps the inherited
+    /// stdout open, so a shell pipeline like `c17vm-setup boot | tee log` waits
+    /// for it forever, and a stopped VM keeps burning CPU. Only processes whose
+    /// command line names this launcher's AVD are touched.
+    func killOrphans() {
+        guard FileManager.default.isExecutableFile(atPath: "/bin/ps") else { return }
+        let ps = Process()
+        ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+        ps.arguments = ["-axo", "pid=,command="]
+        let pipe = Pipe()
+        ps.standardOutput = pipe
+        ps.standardError = FileHandle.nullDevice
+        guard (try? ps.run()) != nil else { return }
+        let data = ProcessIO.read(pipe.fileHandleForReading, timeout: 5)
+        try? pipe.fileHandleForWriting.close()
+        ps.waitUntilExit()
+        let needle = "avd_name=\(avdName)"
+        var victims: [Int32] = []
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            guard text.contains("qemu-system-aarch64"), text.contains(needle) else { continue }
+            let pidText = text.prefix { $0 != " " }
+            if let pid = Int32(pidText) { victims.append(pid) }
+        }
+        guard !victims.isEmpty else { return }
+        for pid in victims { kill(pid, SIGTERM) }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            usleep(150_000)
+            if victims.allSatisfy({ kill($0, 0) != 0 }) { return }
+        }
+        for pid in victims where kill(pid, 0) == 0 { kill(pid, SIGKILL) }
     }
 
     func appendToLogFile(_ line: String) {

@@ -289,8 +289,10 @@ jobs:
           set -uo pipefail
           export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
           APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          "$APP" boot 900 2>&1 | tee "$RUNNER_TEMP/boot-base.log"
-          echo "boot exit: ${PIPESTATUS[0]}"
+          # Redirect to a file rather than piping to tee: a surviving child of
+          # the emulator would hold the pipe open and tee would never exit.
+          timeout 1500 "$APP" boot 900 > "$RUNNER_TEMP/boot-base.log" 2>&1
+          echo "boot exit: $?"
           grep -E "init: init first stage started|zygote|surfaceflinger|boot_completed" \
             "$RUNNER_TEMP/boot-base.log" | tail -20 || true
           cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-base.log" 2>/dev/null || true
@@ -307,8 +309,8 @@ jobs:
           set -uo pipefail
           export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
           APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          "$APP" boot 900 gsi 2>&1 | tee "$RUNNER_TEMP/boot-gsi.log"
-          echo "boot exit: ${PIPESTATUS[0]}"
+          timeout 1500 "$APP" boot 900 gsi > "$RUNNER_TEMP/boot-gsi.log" 2>&1
+          echo "boot exit: $?"
           grep -E "init: init first stage started|zygote|surfaceflinger|boot_completed" \
             "$RUNNER_TEMP/boot-gsi.log" | tail -20 || true
           cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-gsi.log" 2>/dev/null || true
@@ -326,8 +328,8 @@ jobs:
           set -uo pipefail
           export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
           APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          "$APP" boot 3600 2>&1 | tee "$RUNNER_TEMP/boot-tcg.log"
-          echo "boot exit: ${PIPESTATUS[0]}"
+          timeout 4200 "$APP" boot 3600 > "$RUNNER_TEMP/boot-tcg.log" 2>&1
+          echo "boot exit: $?"
           grep -E "init: init first stage started|zygote|surfaceflinger|boot_completed"             "$RUNNER_TEMP/boot-tcg.log" | tail -20 || true
           cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-tcg.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-tcg.log" 2>/dev/null || true

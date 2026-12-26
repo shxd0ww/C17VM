@@ -59,6 +59,18 @@ These were not cosmetic. Each is described in
    compared a lowercased name with a camelCase `rawValue`. Caught by CI, fixed
    by case-folding both sides.
 5. **The screen had no source at all.** VNC is replaced by adb screencap.
+6. **A failed launch reported the wrong cause.** The app quoted
+   `ERROR | Unable to connect to adb daemon on port: 5037`, printed before QEMU
+   starts, instead of `HVF error: HV_UNSUPPORTED`. The launcher now prefers the
+   fatal line, and when the hypervisor is missing twice it says so with
+   `kern.hv_support`.
+7. **`screen` and `diagnostics` hung forever.** `adb get-state` starts the adb
+   server, the server inherits the pipe's write end, so `availableData` never
+   sees EOF and the 5 s deadline was only checked after a read returned. This
+   is the same class of bug as the ZIP hang. All child-process reads now go
+   through `ProcessIO`, which runs the read on its own thread and escalates
+   terminate → kill. Diagnostics on a home with no adb server returned in
+   0.13 s afterwards (it did not return at all before).
 
 ## Verified for this release
 
@@ -84,7 +96,16 @@ From a DMG installed on the arm64 `macos-15` runner (CI):
 * `prepare base`, `prepare emulator` and `prepare platformTools` install from
   that copy; `base`, `emulator` and `adb` report `ready`; the two AVDs are
   written with `hw.lcd.width=1256`, `hw.lcd.height=2760`, `hw.lcd.density=445`.
-* `prepare gsi`, `super` and the GSI checklist complete.
+* `prepare gsi`, `super` and the GSI checklist complete. On the runner the
+  super image is byte-identical in size to the local build:
+  `super 6853492736 bytes, system 6851592192 bytes at 1048576, 1 partition(s)`.
+* The installed app prints both emulator command lines, and CI asserts them:
+  hardware mode passes no accelerator, software mode passes
+  `-accel off -feature -HVF -qemu -accel tcg` with
+  `ANDROID_I_WANT_MY_TCG=yes`.
+* The emulator accepts the ColorOS AVD: `Found systemPath …/c17gsi/arm64-v8a/`,
+  `androidboot.qemu.avd_name=C17VM-GSI`, `androidboot.qemu.skin=1256x2760`.
+  It stops at the hypervisor, not at the image.
 
 ## What still fails
 
