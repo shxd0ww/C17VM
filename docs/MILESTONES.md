@@ -211,6 +211,15 @@ logical partition inside `super`. The kernel also has no `virtio_blk`,
   partition; until then mode "ColorOS 17 GSI" refuses to start with an explicit
   error instead of showing a black screen.
 
+## Bugs found by reading the logs, and what they were
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `Unrecognised archive` on the 6.85 GB GSI | `availableData` blocked past the deadline, so only the 128 KiB prefix was seen and the archive was declared unknown | Bounded read on its own thread (`ZipPeek`, now `ProcessIO`), 64 KiB prefix plus the central directory |
+| `The emulator failed to launch: ERROR` followed by `Unable to connect to adb daemon on port: 5037` | The reported line was the first one containing "error", and the emulator prints that before QEMU starts | `fatalDiagnostic` prefers `HV_UNSUPPORTED`, `failed to initialize`, `main loop exits abnormally`, `crashhandler_die` |
+| `screen` and `diagnostics` never returned | `adb get-state` starts the adb server; the server inherits the pipe's write end, so EOF never arrives and `availableData` blocks with no timeout | All child-process reads go through `ProcessIO.read`; processes are terminated then killed |
+| A 15 minute boot step still running after 52 minutes | The `emulator` binary execs `qemu-system-aarch64-headless`; the child outlived the launcher and held stdout, so `boot` piped into `tee` waited for EOF forever | `stop()`/retry kill leftover QEMU processes named after this AVD; CI writes boot output to a file, not a pipe |
+
 ## Commands used for the verified rows
 
 ```bash

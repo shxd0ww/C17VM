@@ -107,6 +107,13 @@ From a DMG installed on the arm64 `macos-15` runner (CI):
   `androidboot.qemu.avd_name=C17VM-GSI`, `androidboot.qemu.skin=1256x2760`.
   It stops at the hypervisor, not at the image.
 
+8. **A stopped VM kept running, and its output pipe never closed.** The
+   `emulator` binary execs `qemu-system-aarch64-headless`; killing the launcher
+   left that child alive, holding the inherited stdout. A CI boot step with a
+   15 minute window was still running after 52 minutes because `boot | tee log`
+   waited for EOF. `stop()` and the software retry now kill leftover QEMU
+   processes whose command line names this launcher's AVD.
+
 ## What still fails
 
 * **No Android has booted anywhere yet.** I could not observe a boot on the
