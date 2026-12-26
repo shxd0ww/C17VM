@@ -296,8 +296,8 @@ jobs:
           cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-base.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-base.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/emulator.log" "$RUNNER_TEMP/emulator-base.log" 2>/dev/null || true
-          "$APP" screen "$RUNNER_TEMP/screen-base.png" || true
-          "$APP" diagnostics > "$RUNNER_TEMP/diagnostics-base.txt" || true
+          timeout 120 "$APP" screen "$RUNNER_TEMP/screen-base.png" || true
+          timeout 120 "$APP" diagnostics > "$RUNNER_TEMP/diagnostics-base.txt" || true
           exit 0
 
       - name: Boot the ColorOS 17 GSI (may fail; logs are kept)
@@ -314,8 +314,8 @@ jobs:
           cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-gsi.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-gsi.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/emulator.log" "$RUNNER_TEMP/emulator-gsi.log" 2>/dev/null || true
-          "$APP" screen "$RUNNER_TEMP/screen-gsi.png" || true
-          "$APP" diagnostics > "$RUNNER_TEMP/diagnostics-gsi.txt" || true
+          timeout 120 "$APP" screen "$RUNNER_TEMP/screen-gsi.png" || true
+          timeout 120 "$APP" diagnostics > "$RUNNER_TEMP/diagnostics-gsi.txt" || true
           exit 0
 
       - name: Software emulation attempt (dispatch only)
@@ -332,7 +332,7 @@ jobs:
           cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-tcg.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-tcg.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/emulator.log" "$RUNNER_TEMP/emulator-tcg.log" 2>/dev/null || true
-          "$APP" diagnostics > "$RUNNER_TEMP/diagnostics-tcg.txt" || true
+          timeout 120 "$APP" diagnostics > "$RUNNER_TEMP/diagnostics-tcg.txt" || true
           exit 0
 
       - name: Collect logs

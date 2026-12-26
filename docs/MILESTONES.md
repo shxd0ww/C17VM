@@ -12,7 +12,10 @@ Legend:
 
 The interactive work ran on **Linux x86_64**, not on an Apple Silicon Mac. The
 arm64 macOS half is covered by the `macos` CI job, which builds the app, builds
-the DMG, installs it and runs the setup from the installed bundle.
+the DMG, installs it and runs the setup from the installed bundle. The setup
+pipeline that needs the 6.85 GB GSI runs in the `gsi-setup` job on
+`ubuntu-latest` (container `swift:6.2`), because it has the disk headroom; it
+is the same `SetupCore` the app uses.
 
 ```
 $ uname -a
@@ -46,6 +49,9 @@ emulator launch path are testable here; the Android UI is not.
 | 0k | A renamed archive imports into a clean home | **Verified here** | `import /tmp/renamed-9f3a71.zip` → `imported base: Installed from renamed-9f3a71.zip.`, all five files present, `checklist` all `OK`, and the source file still on disk |
 | 0l | A file dropped into Downloads is offered | **Verified here** | `C17VM_DOWNLOADS=/tmp/watchdl watch 20` → `platformTools 9571024 /tmp/watchdl/some-platform-tools.zip` |
 | 0m | Super image holds the GSI byte for byte | **Verified here** | `super: super 6853492736 bytes, system 6851592192 bytes at 1048576, 1 partition(s)`; an independent Python parse of the same file checks the GPT, both geometry SHA-256s, the metadata header and table SHA-256s, the `system` extent (`13382016` sectors) and the first MiB against the GSI |
+| 0o | The whole setup pipeline passes in CI | **Verified in CI** | `gsi-setup` job, run [51909772939](https://github.com/shxd0ww/C17VM/actions/runs/51909772939): `prepare gsi` → `verify gsi` → ext4 magic → `prepare base` → `verify base` → `identify` a renamed base → `import` it into a clean home → `import` a renamed GSI → `super` → independent Python parse → `watch` → corrupt-archive, disk-preflight and junk-file rejections, all green |
+| 0p | The emulator accepts the ColorOS AVD | **Verified in CI** | `macos` job: `Found systemPath …/system-images/android-37.0/c17gsi/arm64-v8a/`, `androidboot.qemu.avd_name=C17VM-GSI`, `androidboot.qemu.skin=1256x2760`. The run then stops at the hypervisor, not at the image |
+| 0q | A failed launch names the real cause | **Verified in CI** | Before the fix the app reported `The emulator failed to launch: ERROR | Unable to connect to adb daemon on port: 5037`, a line printed before QEMU starts. The launcher now prefers `HV_UNSUPPORTED` / `failed to initialize` / `main loop exits abnormally` over that noise |
 | 0n | adb is installed and can read the guest screen | **Verified here (install)** / **Not verified (frames)** | `platformTools ready`, `platform-tools/adb` executable, `checklist` → `[OK  ] adb Executable.`. `adb exec-out screencap` cannot be tried here: no guest has ever booted |
 | 1 | Plain Android 17 base boots | **Not verified** | On this host QEMU exits at device creation (`PCI bus not available for hda`). On the arm64 macOS runner the emulator reaches QEMU and then fails on the hypervisor: `HVF error: HV_UNSUPPORTED` / `failed to initialize HVF`. See below |
 | 2 | GSI mounts and init runs | **Blocked by 1** | The super image that carries the GSI as a logical `system` partition now exists and is verified (row 0m), so this is no longer a format problem. It waits on milestone 1 |
@@ -206,6 +212,19 @@ logical partition inside `super`. The kernel also has no `virtio_blk`,
   error instead of showing a black screen.
 
 ## Commands used for the verified rows
+
+```bash
+# CI (Linux, x86_64, swift:6.2 container): the full setup pipeline
+./scripts/build-cli.sh
+export C17VM_HOME=/tmp/c17vm-home C17VM_KEEP_ARCHIVE=1
+./dist/c17vm-setup prepare gsi && ./dist/c17vm-setup verify gsi
+./dist/c17vm-setup prepare base && ./dist/c17vm-setup verify base
+./dist/c17vm-setup identify /tmp/renamed-gsi.zip
+./dist/c17vm-setup import /tmp/renamed-base.zip
+./dist/c17vm-setup super
+./dist/c17vm-setup checklist
+```
+
 
 ```bash
 # on any machine with Swift 6

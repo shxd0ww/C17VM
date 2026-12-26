@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 #if canImport(ImageIO)
 import ImageIO
 import CoreGraphics
@@ -6,6 +11,23 @@ import CoreGraphics
 
 /// Screen and input through adb. The emulator's own framebuffer is read with
 /// `adb exec-out screencap`, which works with any GPU mode and needs no VNC.
+private final class DataBox {
+    private let lock = NSLock()
+    private var storage = Data()
+
+    func append(_ chunk: Data) {
+        lock.lock()
+        storage.append(chunk)
+        lock.unlock()
+    }
+
+    var value: Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
 struct ADBClient {
     let adb: URL
     let serial: String
@@ -46,16 +68,16 @@ struct ADBClient {
         try process.run()
         try? pipe.fileHandleForWriting.close()
 
-        var data = Data()
-        let handle = pipe.fileHandleForReading
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            let chunk = handle.availableData
-            if chunk.isEmpty { break }
-            data.append(chunk)
-        }
+        let data = Self.read(pipe.fileHandleForReading, timeout: timeout)
         if process.isRunning {
             process.terminate()
+        }
+        let exitDeadline = Date().addingTimeInterval(5)
+        while process.isRunning && Date() < exitDeadline {
+            usleep(100_000)
+        }
+        if process.isRunning {
+            kill(process.processIdentifier, SIGKILL)
         }
         process.waitUntilExit()
         if process.terminationStatus != 0, let question {
@@ -64,6 +86,26 @@ struct ADBClient {
             throw Failure(message: "\(question) failed (\(process.terminationStatus)): \(text)")
         }
         return data
+    }
+
+    /// Reads until EOF or the deadline. `availableData` blocks with no timeout
+    /// of its own, so a stalled adb (device present, not booted) used to hang
+    /// the caller forever; the read runs on its own thread and is abandoned.
+    static func read(_ handle: FileHandle, timeout: TimeInterval) -> Data {
+        let collected = DataBox()
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            while true {
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                collected.append(chunk)
+            }
+            finished.signal()
+        }
+        if finished.wait(timeout: .now() + timeout) == .timedOut {
+            try? handle.close()
+        }
+        return collected.value
     }
 
     func startServer() {
@@ -75,7 +117,14 @@ struct ADBClient {
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
         try? process.run()
-        process.waitUntilExit()
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            process.waitUntilExit()
+            done.signal()
+        }
+        if done.wait(timeout: .now() + 20) == .timedOut {
+            process.terminate()
+        }
     }
 
     /// "device" once Android's adbd answers, "offline" while it is still
