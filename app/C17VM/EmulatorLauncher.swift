@@ -280,6 +280,20 @@ final class EmulatorLauncher {
         #endif
     }
 
+    /// True when `word` appears in `text` as a whole word, so
+    /// `avd_name=C17VM` does not match `avd_name=C17VM-GSI`.
+    static func commandLine(_ text: String, hasWord word: String) -> Bool {
+        var search = text.startIndex
+        while let found = text.range(of: word, range: search..<text.endIndex) {
+            let after = found.upperBound
+            if after == text.endIndex { return true }
+            let next = text[after]
+            if next == " " || next == "\t" || next == "\0" { return true }
+            search = after
+        }
+        return false
+    }
+
     private func baselineEnvironment(paths: AppPaths) -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
         environment["ANDROID_SDK_ROOT"] = paths.sdkRoot.path
@@ -375,34 +389,40 @@ final class EmulatorLauncher {
     /// stdout open, so a shell pipeline like `c17vm-setup boot | tee log` waits
     /// for it forever, and a stopped VM keeps burning CPU. Only processes whose
     /// command line names this launcher's AVD are touched.
-    func killOrphans() {
-        guard FileManager.default.isExecutableFile(atPath: "/bin/ps") else { return }
+    func killOrphans() { killOrphans(named: avdName) }
+
+    /// Kills QEMU processes whose command line names `avd`. Returns how many.
+    @discardableResult
+    func killOrphans(named avd: String) -> Int {
+        guard FileManager.default.isExecutableFile(atPath: "/bin/ps") else { return 0 }
         let ps = Process()
         ps.executableURL = URL(fileURLWithPath: "/bin/ps")
         ps.arguments = ["-axo", "pid=,command="]
         let pipe = Pipe()
         ps.standardOutput = pipe
         ps.standardError = FileHandle.nullDevice
-        guard (try? ps.run()) != nil else { return }
+        guard (try? ps.run()) != nil else { return 0 }
         let data = ProcessIO.read(pipe.fileHandleForReading, timeout: 5)
         try? pipe.fileHandleForWriting.close()
         ps.waitUntilExit()
-        let needle = "avd_name=\(avdName)"
+        let needle = "avd_name=\(avd)"
         var victims: [Int32] = []
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             let text = line.trimmingCharacters(in: .whitespaces)
-            guard text.contains("qemu-system-aarch64"), text.contains(needle) else { continue }
+            guard text.contains("qemu-system-aarch64"),
+                  Self.commandLine(text, hasWord: needle) else { continue }
             let pidText = text.prefix { $0 != " " }
             if let pid = Int32(pidText) { victims.append(pid) }
         }
-        guard !victims.isEmpty else { return }
+        guard !victims.isEmpty else { return 0 }
         for pid in victims { kill(pid, SIGTERM) }
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
             usleep(150_000)
-            if victims.allSatisfy({ kill($0, 0) != 0 }) { return }
+            if victims.allSatisfy({ kill($0, 0) != 0 }) { return victims.count }
         }
         for pid in victims where kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+        return victims.count
     }
 
     func appendToLogFile(_ line: String) {

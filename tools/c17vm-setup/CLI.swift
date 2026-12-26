@@ -27,6 +27,7 @@ struct C17VMSetup {
           super               build the ColorOS super image and verify it
           diagnostics         print the report behind Copy Diagnostics
           watch [seconds]     list base/GSI files found in Downloads
+          kill-orphans [gsi]  stop emulator children left behind
           launch-args [gsi] [--software]
                               print the emulator command line and environment
           screen <out.png>    save one guest screenshot through adb
@@ -311,6 +312,11 @@ struct C17VMSetup {
             for candidate in watcher.candidates {
                 print("  \(candidate.kind.rawValue)\t\(candidate.size)\t\(candidate.url.path)")
             }
+
+        case "kill-orphans":
+            let mode: BootMode = arguments.contains("gsi") ? .gsi : .base
+            let count = EmulatorLauncher().killOrphans(named: mode.avdName)
+            print("kill-orphans: \(count) process(es) named \(mode.avdName)")
 
         case "launch-args":
             let mode: BootMode = arguments.contains("gsi") ? .gsi : .base
