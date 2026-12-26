@@ -52,6 +52,7 @@ enum EmulatorError: LocalizedError {
     case gsiNotInstalled
     case adbNotInstalled
     case launchFailed(String)
+    case noHypervisor(String)
 
     var errorDescription: String? {
         switch self {
@@ -65,6 +66,11 @@ enum EmulatorError: LocalizedError {
             return "adb is not installed. Run Set Up C17VM."
         case .launchFailed(let reason):
             return "The emulator failed to launch: \(reason)"
+        case .noHypervisor(let detail):
+            return "This Mac cannot virtualise an arm64 guest (\(detail)), so the emulator "
+                + "never starts a CPU. C17VM needs Hypervisor.framework, which a Mac running "
+                + "inside a virtual machine without nested virtualisation does not have. "
+                + "Software emulation was attempted and the emulator still chose HVF."
         }
     }
 }
@@ -156,9 +162,24 @@ final class EmulatorLauncher {
             "-port", "5554",
         ]
         if usedSoftwareEmulation {
-            args += ["-accel", "off", "-qemu", "-accel", "tcg"]
+            // -accel off alone was not enough: the emulator still initialised
+            // HVF and died in hvf_init_vcpu, so the HVF feature is turned off
+            // as well and QEMU is told to use TCG explicitly.
+            args += ["-accel", "off", "-feature", "-HVF", "-qemu", "-accel", "tcg"]
         }
         return args
+    }
+
+    /// Forces the software-emulation command line, for diagnostics and tests.
+    func preferSoftwareEmulation() {
+        usedSoftwareEmulation = true
+    }
+
+    /// The environment the emulator is started with, for diagnostics.
+    func launchEnvironment(paths: AppPaths) -> [String: String] {
+        var environment = baselineEnvironment(paths: paths)
+        if usedSoftwareEmulation { environment["ANDROID_I_WANT_MY_TCG"] = "yes" }
+        return environment
     }
 
     // MARK: - Start / stop
@@ -198,9 +219,10 @@ final class EmulatorLauncher {
         }
 
         let tail = logTail(from: 0)
-        guard tail.contains("HVF") || tail.contains("HV_UNSUPPORTED") else {
+        let missingHypervisor = tail.contains("HV_UNSUPPORTED") || tail.contains("HVF error")
+        guard missingHypervisor else {
             wireExit()
-            throw EmulatorError.launchFailed(Self.firstError(in: tail)
+            throw EmulatorError.launchFailed(Self.fatalDiagnostic(in: tail)
                 ?? "the emulator exited during start-up")
         }
         onLog?("Hardware virtualisation is unavailable; retrying with software emulation. This is slow.")
@@ -208,16 +230,64 @@ final class EmulatorLauncher {
         try launch(mode: mode, paths: paths, config: config, wipeData: wipeData, notifyExit: true)
         settle()
         if process?.isRunning ?? false { return 5554 }
-        throw EmulatorError.launchFailed(Self.firstError(in: logTail(from: 0))
+        let retryTail = logTail(from: 0)
+        if retryTail.contains("HV_UNSUPPORTED") || retryTail.contains("HVF error") {
+            throw EmulatorError.noHypervisor(Self.hypervisorSupport() ?? "kern.hv_support unknown")
+        }
+        throw EmulatorError.launchFailed(Self.fatalDiagnostic(in: retryTail)
             ?? "software emulation also exited")
     }
 
-    static func firstError(in log: String) -> String? {
-        for line in log.split(separator: "\n") where line.lowercased().contains("error")
-            || line.lowercased().contains("failed") {
-            return String(line).trimmingCharacters(in: .whitespaces)
+    /// The line that explains a failure, not the first line that mentions
+    /// "error": the emulator always prints a harmless
+    /// `Unable to connect to adb daemon on port: 5037` before it starts QEMU.
+    static func fatalDiagnostic(in log: String) -> String? {
+        let lines = log.split(separator: "\n").map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        let ordered = ["hv_unsupported", "failed to initialize", "main loop exits abnormally",
+                       "crashhandler_die", "fatal", "error", "failed"]
+        for needle in ordered {
+            if let line = lines.last(where: { $0.lowercased().contains(needle) }) {
+                return line
+            }
         }
         return nil
+    }
+
+    /// `kern.hv_support` as the OS reports it, e.g. "0" inside a VM.
+    static func hypervisorSupport() -> String? {
+        #if os(macOS)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/sysctl")
+        process.arguments = ["-n", "kern.hv_support"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            let text = String(decoding: data, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : "kern.hv_support=\(text)"
+        } catch {
+            return nil
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    private func baselineEnvironment(paths: AppPaths) -> [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        environment["ANDROID_SDK_ROOT"] = paths.sdkRoot.path
+        environment["ANDROID_HOME"] = paths.sdkRoot.path
+        environment["ANDROID_AVD_HOME"] = paths.avdHome.path
+        environment["ANDROID_EMULATOR_HOME"] = paths.androidHome.path
+        environment["ANDROID_USER_HOME"] = paths.androidHome.path
+        environment["QT_QPA_PLATFORM"] = "offscreen"
+        return environment
     }
 
     private func launch(mode: BootMode, paths: AppPaths, config: DeviceConfig, wipeData: Bool,
@@ -226,13 +296,7 @@ final class EmulatorLauncher {
         if wipeData { args.append("-wipe-data") }
         lastArguments = args
 
-        var environment = ProcessInfo.processInfo.environment
-        environment["ANDROID_SDK_ROOT"] = paths.sdkRoot.path
-        environment["ANDROID_HOME"] = paths.sdkRoot.path
-        environment["ANDROID_AVD_HOME"] = paths.avdHome.path
-        environment["ANDROID_EMULATOR_HOME"] = paths.androidHome.path
-        environment["ANDROID_USER_HOME"] = paths.androidHome.path
-        environment["QT_QPA_PLATFORM"] = "offscreen"
+        var environment = baselineEnvironment(paths: paths)
         if usedSoftwareEmulation {
             // The emulator refuses -accel off unless this is set.
             environment["ANDROID_I_WANT_MY_TCG"] = "yes"

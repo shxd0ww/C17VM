@@ -42,8 +42,13 @@ emulator launch path are testable here; the Android UI is not.
 | 0g | Emulator and base install into Application Support | **Verified here** and **Verified in CI** | Locally `/tmp/e2e`: `base ready`, `emulator ready`, `gsi ready`, `downloads/` empty afterwards. In CI on arm64 macOS the same two items report `ready` and `emulator/emulator` is executable |
 | 0h | `C17VM.app` + DMG build and install on arm64 macOS | **Verified in CI** | `macos` job: build, `hdiutil verify`, copy from the mounted DMG, then `c17vm-setup` from the installed bundle downloads base (865,756,849 bytes, 40 s) and emulator (417,393,611 bytes, 17 s) into `$RUNNER_TEMP/c17vm-home` and writes `avd/C17VM.avd/config.ini` |
 | 0i | `prepare` fetches the item it was asked for | **Verified here** | Before fix 7 the same call printed `items=-1152921504606846951` and downloaded the GSI; after the move to `@main`, `prepare base` prints the base URL and size and stops at base |
+| 0j | Files are identified from their bytes, not their names | **Verified here** | `/tmp/renamed-9f3a71.zip` (the base with a meaningless name) → `archive: androidBase`, five roles resolved by GPT/gzip/ext4 peeks |
+| 0k | A renamed archive imports into a clean home | **Verified here** | `import /tmp/renamed-9f3a71.zip` → `imported base: Installed from renamed-9f3a71.zip.`, all five files present, `checklist` all `OK`, and the source file still on disk |
+| 0l | A file dropped into Downloads is offered | **Verified here** | `C17VM_DOWNLOADS=/tmp/watchdl watch 20` → `platformTools 9571024 /tmp/watchdl/some-platform-tools.zip` |
+| 0m | Super image holds the GSI byte for byte | **Verified here** | `super: super 6853492736 bytes, system 6851592192 bytes at 1048576, 1 partition(s)`; an independent Python parse of the same file checks the GPT, both geometry SHA-256s, the metadata header and table SHA-256s, the `system` extent (`13382016` sectors) and the first MiB against the GSI |
+| 0n | adb is installed and can read the guest screen | **Verified here (install)** / **Not verified (frames)** | `platformTools ready`, `platform-tools/adb` executable, `checklist` → `[OK  ] adb Executable.`. `adb exec-out screencap` cannot be tried here: no guest has ever booted |
 | 1 | Plain Android 17 base boots | **Not verified** | On this host QEMU exits at device creation (`PCI bus not available for hda`). On the arm64 macOS runner the emulator reaches QEMU and then fails on the hypervisor: `HVF error: HV_UNSUPPORTED` / `failed to initialize HVF`. See below |
-| 2 | GSI mounts and init runs | **Not verified** | The GSI is a raw ext4 `system.img`; the Android 17 vendor fstab mounts `/system` from a logical partition inside `super`. See [`GSI-BOOT.md`](GSI-BOOT.md) |
+| 2 | GSI mounts and init runs | **Blocked by 1** | The super image that carries the GSI as a logical `system` partition now exists and is verified (row 0m), so this is no longer a format problem. It waits on milestone 1 |
 | 3 | `system_server` stays up | **Not verified** | Blocked by 1 and 2 |
 | 4 | Lock screen and launcher | **Not verified** | Blocked by 1 and 2 |
 | 5 | Keyboard and touch | **Not verified** | Blocked by 1 |
@@ -51,6 +56,80 @@ emulator launch path are testable here; the Android UI is not.
 | 7 | Fingerprint enroll / unlock | **Not verified** | Blocked by 1. The app now sends `finger touch` over the emulator console instead of a custom HAL |
 | 8 | Camera preview / photo / video | **Not verified** | Not implemented on the emulator backend; the old virtual-camera HAL belonged to the custom QEMU device |
 | 9 | Everything from inside the app | **Not verified** | Blocked by 1–8 |
+
+## Crashes found and fixed in this session
+
+Each one was reproduced on the real archives, and the fix was checked against
+the same input.
+
+### 1. Every import hung forever (fixed)
+
+`ZipPeek` ran `unzip -p` and read its output through a `Pipe`. The parent kept
+its own copy of the pipe's write end open, so `availableData` never saw EOF; any
+member smaller than the 4096-byte read (every file except the big images)
+blocked the whole import. The trace stopped right after the archive was
+recognised:
+
+```
+[trace] ensure
+[trace] kind
+[trace] kind=zip
+…  no further output, killed after 15 minutes
+```
+
+Fix: close the write end in the parent (`try? pipe.fileHandleForWriting.close()`),
+read until EOF or a 20 s deadline, close the read end, then terminate. The same
+import now prints `inventory=… members=…` immediately and finishes.
+
+### 2. Importing deleted the user's own file (fixed)
+
+`install` removed the archive after a successful install without checking where
+it came from. The second import of the same zip then failed with
+`… is not a C17VM component: it holds no Android base, GSI, emulator or adb.`
+because the file no longer existed.
+
+Fix: only delete archives inside C17VM's own `downloads/`
+(`isOwnedArchive`). A file the user imported stays where it is; the app offers
+to delete it afterwards instead.
+
+### 3. SHA-256 ran at about 1 MB/s (fixed)
+
+The hasher was a per-byte Swift loop that allocated a fresh array for every
+64-byte block, so 865 MB did not finish inside 15 minutes and the CLI looked
+hung.
+
+```
+$ time c17vm-setup identify base.zip     # before
+(no output, killed after 900 s)
+```
+
+Fix: use CryptoKit on macOS, and a block-based fallback without per-block
+allocation elsewhere.
+
+```
+$ time ./dist/c17vm-setup identify /tmp/dl/base.zip   # after
+…
+real    0m5.163s
+$ sha256sum /tmp/dl/base.zip
+ffccd67f6e26b1f4911854ba4e8510b2990ab6c71af33f71864d38bf5d80c57e
+```
+
+(The pinned hash in `SetupCatalog` matches.)
+
+### 4. `prepare platformTools` was rejected (fixed)
+
+CI: `usage: c17vm-setup <command> [item] … ##[error]Process completed with exit
+code 2`. The item lookup compared `name.lowercased()` against `rawValue`
+(`platformTools`), which never matches. Fix: case-fold both sides. `prepare
+platformTools` now installs `adb` (9,571,024 bytes archive) and `checklist`
+prints `[OK  ] adb`.
+
+### 5. The screen had no source (replaced, not patched)
+
+VNC was refused by the emulator's headless QEMU, so `VNCClient` could never
+produce a frame. It is deleted; frames now come from `adb exec-out screencap -p`
+and input goes back through `adb shell input`. This cannot be confirmed until a
+guest boots (milestone 1).
 
 ## Why the base did not boot
 

@@ -27,6 +27,8 @@ struct C17VMSetup {
           super               build the ColorOS super image and verify it
           diagnostics         print the report behind Copy Diagnostics
           watch [seconds]     list base/GSI files found in Downloads
+          launch-args [gsi] [--software]
+                              print the emulator command line and environment
           screen <out.png>    save one guest screenshot through adb
           boot [seconds] [gsi]  start the emulator and watch the serial console
 
@@ -308,6 +310,19 @@ struct C17VMSetup {
             }
             for candidate in watcher.candidates {
                 print("  \(candidate.kind.rawValue)\t\(candidate.size)\t\(candidate.url.path)")
+            }
+
+        case "launch-args":
+            let mode: BootMode = arguments.contains("gsi") ? .gsi : .base
+            let launcher = EmulatorLauncher()
+            if arguments.contains("--software") { launcher.preferSoftwareEmulation() }
+            print("mode: \(mode.rawValue)  avd: \(mode.avdName)")
+            print("argv: " + ([paths.emulatorBinary.path]
+                              + launcher.launchArguments(mode: mode, paths: paths,
+                                                         config: DeviceConfig())).joined(separator: " "))
+            let environment = launcher.launchEnvironment(paths: paths).sorted { $0.key < $1.key }
+            for (key, value) in environment where key.hasPrefix("ANDROID") || key == "QT_QPA_PLATFORM" {
+                print("env: \(key)=\(value)")
             }
 
         case "screen":

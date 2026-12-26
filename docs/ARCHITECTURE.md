@@ -56,7 +56,9 @@ Rules:
   `ETag`/`Last-Modified` and total size. Resuming sends `Range` and `If-Range`;
   if the server answers `200` instead of `206`, the file restarts from zero.
 * The archive is hashed before extraction and deleted afterwards, so the peak
-  disk use is one archive plus its contents (about 10.3 GB for the GSI).
+  disk use is one archive plus its contents (about 10.3 GB for the GSI). Only
+  archives inside C17VM's own `downloads/` folder are deleted: a file the user
+  imported is never touched.
 * Installed files are validated (`EFI PART` in `system.img`, ext4 magic
   `53ef` at 1080, executable emulator) and `setup.json` is only marked `ready`
   after that.
@@ -65,18 +67,29 @@ Rules:
 
 ## Boot
 
-`EmulatorLauncher` writes an AVD whose `image.sysdir.1` points at the installed
-base, then runs:
+`EmulatorLauncher` writes one AVD per mode whose `image.sysdir.1` points at the
+installed base (`C17VM`) or at the GSI system image directory (`C17VM-GSI`),
+then runs:
 
 ```
-emulator -avd C17VM -no-window -no-snapshot -no-boot-anim \
+emulator -avd C17VM -no-window -no-snapshot -no-metrics -no-boot-anim \
          -gpu swiftshader_indirect -show-kernel \
-         -logcat-output …/logs/logcat.log -port 5554 \
-         -qemu -vnc 127.0.0.1:<free display>
+         -logcat-output …/logs/logcat.log -port 5554
 ```
 
-* The screen comes from the emulator's QEMU VNC server; the existing RFB client
-  (`VNCClient` + `ScreenView`) is unchanged.
+* The screen is read with `adb exec-out screencap -p` from the installed
+  `platform-tools` and decoded with ImageIO. That works with any GPU mode and
+  needs no VNC server, which the emulator's headless QEMU refused.
+* Touches, swipes and keys go back through `adb shell input`, at guest pixel
+  coordinates mapped from the letterboxed view.
+* When the host has no hypervisor (`HVF error: HV_UNSUPPORTED`) the launch is
+  repeated with `-accel off`, `-qemu -accel tcg` and
+  `ANDROID_I_WANT_MY_TCG=yes`. Software emulation is slow but no longer a
+  dead end.
+* The ColorOS mode builds `gsi/super.img` once (`SuperImageBuilder`), links the
+  base kernel, ramdisk, vendor and key into
+  `system-images/android-37.0/c17gsi/arm64-v8a/`, and adds the super image as
+  `system.img` there.
 * The kernel console goes to `logs/kernel.log`; logcat goes to
   `logs/logcat.log`. These are the files to read when a boot fails.
 * The virtual fingerprint button sends `finger touch` to the emulator console

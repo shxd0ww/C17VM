@@ -58,11 +58,79 @@ first-stage init; the GSI never becomes `/system`.
 
 ## What the app does today
 
+Option 1 is implemented, without `lpmake`: `SuperImageBuilder` writes the
+liblp metadata itself.
+
 * Setup downloads and verifies the GSI and stores it at
   `~/Library/Application Support/C17VM/gsi/13919439…/system.img`.
-* "ColorOS 17 GSI" mode is selectable, but Start returns a specific error
-  (`EmulatorError.gsiNeedsSuper`) instead of launching a VM that would show a
-  black screen. The base mode is unaffected.
+* On the first ColorOS boot, `GSIBoot.prepare` builds
+  `gsi/super.img` and writes `gsi/super.json` so a second boot reuses it unless
+  the GSI or the base system image changed.
+* The super image is a GPT disk: the base's `vbmeta` copied verbatim at 1 MiB,
+  then a `super` partition containing the GSI as the logical `system`
+  partition. Its metadata was cross-checked against the API 37 base image
+  itself (see the field list below), not guessed.
+* `system-images/android-37.0/c17gsi/arm64-v8a/` is filled with hard links to
+  the base `kernel-ranchu`, `ramdisk.img`, `vendor.img` and
+  `encryptionkey.img`, and with the super image as `system.img`; AVD
+  `C17VM-GSI` points at it.
+
+### Field layout used (checked against the real base)
+
+| Structure | Offset | Value |
+| --- | --- | --- |
+| geometry magic | 0 | `0x616c4467` |
+| geometry struct size | 4 | `52` |
+| geometry checksum | 8 | SHA-256 of the first 52 bytes, zeroed at 8..40 |
+| `metadata_max_size` | 40 | `65536` |
+| `metadata_slot_count` | 44 | `2` |
+| `logical_block_size` | 48 | `4096` |
+| metadata magic | 0 | `0x414c5030` |
+| header size | 8 | `128` |
+| header checksum | 12 | SHA-256, zeroed at 12..44 |
+| `tables_size` | 44 | u32 |
+| tables checksum | 48 | SHA-256 of the tables |
+| descriptors | 80 | partitions, extents, groups, block devices |
+
+The base image stores two metadata slots with a backup each
+(`12288, 77824, 143360, 208896`) and starts partition data at 1 MiB, which is
+what the builder writes too.
+
+### What was verified
+
+```
+$ c17vm-setup super
+super: /tmp/imp1/gsi/super.img
+super: super 6853492736 bytes, system 6851592192 bytes at 1048576, 1 partition(s)
+super: 6.86 GB on disk
+```
+
+and, parsed independently with Python from the same file:
+
+```
+gpt part vbmeta 2048 4095 1048576
+gpt part super 4096 13389823 6853492736
+geom magic 67446c61 struct 52
+geom sha ok True max 65536 slots 2
+meta magic 0x414c5030 ver (10, 0)
+hdr sha ok True tables 236
+tables sha ok True
+desc [(0, 1, 52), (52, 1, 24), (76, 2, 48), (172, 1, 64)]
+part0 b'system' (1, 0, 1, 1)
+extent0 (13382016, 0, 2048, 1)
+groups b'default' b'emulator_dynamic_partitions'
+dev (2048, 1048576, 0, 6853492736) b'super'
+first MB identical True
+```
+
+What is **not** verified is that Android accepts it: that needs a boot, and no
+guest has booted yet (milestone 1).
+
+## Option 2, if the super route fails on a real boot
+
+Patch `/etc/fstab.ranchu` inside `vendor.img` so `system` is a physical
+partition and `verifiedbootstate` is `orange`. It needs an ext4 writer and
+breaks the vbmeta chain, so it stays the fallback.
 
 ## How to validate a fix
 

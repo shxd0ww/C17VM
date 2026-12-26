@@ -40,6 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           export C17VM_HOME=/tmp/c17vm-home
+          export C17VM_KEEP_ARCHIVE=1
           ./dist/c17vm-setup prepare gsi
           ./dist/c17vm-setup verify gsi
           gsi_image="$C17VM_HOME/gsi/13919439e823d0df07cd644c15bf875d537fe2d2d139d62dbba19f29d1345552/system.img"
@@ -47,6 +48,8 @@ jobs:
           # ext4 superblock magic at offset 1080
           test "$(od -An -tx1 -j 1080 -N 2 "$gsi_image" | tr -d ' \n')" = "53ef"
           ./dist/c17vm-setup checklist
+          # Keep a copy with a meaningless name for the identification step.
+          cp "$C17VM_HOME/downloads/gsi.zip" /tmp/renamed-gsi.zip
 
       - name: Download and install the API 37 base
         run: |
@@ -90,7 +93,6 @@ jobs:
         run: |
           set -euo pipefail
           export C17VM_HOME=/tmp/c17vm-import
-          cp /tmp/c17vm-home/downloads/gsi.zip /tmp/renamed-gsi.zip
           ./dist/c17vm-setup identify /tmp/renamed-gsi.zip
           ./dist/c17vm-setup import /tmp/renamed-gsi.zip
           ./dist/c17vm-setup super | tee /tmp/super.log
@@ -261,6 +263,25 @@ jobs:
           grep -q "system 6851592192 bytes" "$RUNNER_TEMP/super.log"
           "$APP" checklist | tee "$RUNNER_TEMP/checklist-full.log"
 
+      - name: Check the emulator command line for both accelerations
+        run: |
+          set -euo pipefail
+          export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
+          APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
+          "$APP" launch-args base | tee "$RUNNER_TEMP/args-hardware.txt"
+          "$APP" launch-args base --software | tee "$RUNNER_TEMP/args-software.txt"
+          grep -q "avd C17VM" "$RUNNER_TEMP/args-hardware.txt"
+          grep -q -- "-gpu swiftshader_indirect" "$RUNNER_TEMP/args-hardware.txt"
+          grep -q -- "-logcat-output" "$RUNNER_TEMP/args-hardware.txt"
+          if grep -q -- "-accel" "$RUNNER_TEMP/args-hardware.txt"; then
+            echo "hardware mode must not force an accelerator" >&2
+            exit 1
+          fi
+          grep -q -- "-accel off" "$RUNNER_TEMP/args-software.txt"
+          grep -q -- "-feature -HVF" "$RUNNER_TEMP/args-software.txt"
+          grep -q -- "-qemu -accel tcg" "$RUNNER_TEMP/args-software.txt"
+          grep -q "ANDROID_I_WANT_MY_TCG=yes" "$RUNNER_TEMP/args-software.txt"
+
       - name: Boot the plain Android 17 base (may fail; logs are kept)
         id: boot-base
         continue-on-error: true
@@ -297,6 +318,23 @@ jobs:
           "$APP" diagnostics > "$RUNNER_TEMP/diagnostics-gsi.txt" || true
           exit 0
 
+      - name: Software emulation attempt (dispatch only)
+        if: github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        timeout-minutes: 70
+        run: |
+          set -uo pipefail
+          export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
+          APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
+          "$APP" boot 3600 2>&1 | tee "$RUNNER_TEMP/boot-tcg.log"
+          echo "boot exit: ${PIPESTATUS[0]}"
+          grep -E "init: init first stage started|zygote|surfaceflinger|boot_completed"             "$RUNNER_TEMP/boot-tcg.log" | tail -20 || true
+          cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-tcg.log" 2>/dev/null || true
+          cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-tcg.log" 2>/dev/null || true
+          cp "$C17VM_HOME/logs/emulator.log" "$RUNNER_TEMP/emulator-tcg.log" 2>/dev/null || true
+          "$APP" diagnostics > "$RUNNER_TEMP/diagnostics-tcg.txt" || true
+          exit 0
+
       - name: Collect logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -310,6 +348,7 @@ jobs:
             ${{ runner.temp }}/screen-*.png
             ${{ runner.temp }}/diagnostics-*.txt
             ${{ runner.temp }}/checklist*.log
+            ${{ runner.temp }}/args-*.txt
             ${{ runner.temp }}/super.log
           if-no-files-found: warn
           retention-days: 14

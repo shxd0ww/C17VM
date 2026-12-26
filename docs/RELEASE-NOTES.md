@@ -1,94 +1,121 @@
-# C17VM v0.2.0
+# C17VM v0.3.0
 
-This release replaces the "bring your own base" flow with a single **Set Up
-C17VM** button. The app downloads the Android 17 ARM64 base, Google's emulator
-and the ColorOS 17 GSI into
-`~/Library/Application Support/C17VM`, verifies them and boots the plain base
-first. No Terminal, no Homebrew, no SDK manager.
+This release makes **Set Up C17VM** complete and hands the screen over to adb.
+One button installs the Android 17 ARM64 base, Google's emulator, adb
+(`platform-tools`) and the ColorOS 17 GSI into
+`~/Library/Application Support/C17VM`; then the plain base boots first and the
+ColorOS GSI boots from a super image that the app builds itself.
+
+Nothing here needs Terminal, Homebrew or the Android SDK manager.
 
 ## What is new
 
-* **Set Up C17VM** button and sheet with per-file progress, speed, pause and
-  resume.
-* Downloads survive interruption: a `.part` file plus `ETag`/`Last-Modified`
-  sidecar is resumed with `Range` + `If-Range`.
-* Disk-space check before every download and before extraction, including the
-  ZIP64 uncompressed size (the GSI expands to 6.85 GB).
-* SHA-256 verification of every archive against a pinned hash, followed by
-  structural validation (GPT `EFI PART`, ext4 magic `53ef`, executable
-  emulator).
-* Everything lives under `~/Library/Application Support/C17VM`; the storage
-  root is also a valid `ANDROID_SDK_ROOT`, so the emulator finds the images.
-* **Android 17 base** and **ColorOS 17 GSI** modes, with the base selected by
-  default. The base is the first thing to boot.
-* Kernel console (`logs/kernel.log`) and logcat (`logs/logcat.log`) are captured
-  for every run and can be opened from the app.
-* Manual **Import GSI…** is still available as a backup and feeds the same
-  install location.
-* The virtual fingerprint button now talks to the emulator console
-  (`finger touch`), which works with the emulator's own fingerprint HAL.
+* **Set Up C17VM installs four items**, not three: the base, the emulator,
+  `platform-tools` (adb) and the ColorOS GSI. Each has progress, speed, pause,
+  resume, a disk-space preflight and a pinned SHA-256.
+* **Files are identified from their content.** A `.zip` is opened and the
+  members are peeks at: GPT headers, ext4 superblocks, gzip names, ELF magics.
+  A download called `download-9f3a71.zip` lands in the right place, and a file
+  named `vendor.img` that is really a system image is reported as wrong instead
+  of being accepted.
+* **Downloads folder watcher.** When a base, GSI, emulator or adb archive shows
+  up in `~/Downloads`, the main window offers to import it. Import stays
+  available as a backup through **Import File…**.
+* **The ColorOS GSI now has a home: a super image built by the app.**
+  `SuperImageBuilder` writes an AOSP liblp v1.0 super partition containing the
+  6,851,592,192-byte GSI as the logical `system` partition, inside a GPT disk
+  that keeps the base's `vbmeta`. It is written once, verified by reading it
+  back, and reused after that.
+* **The screen comes from adb.** `adb exec-out screencap -p` supplies frames;
+  clicks, drags and keys go back through `adb shell input`. The VNC client is
+  gone: the emulator's headless QEMU refused VNC, so it could never have
+  produced a frame.
+* **A file checklist in the window.** Every required file is listed with its
+  real type and the reason when it is missing, so "nothing happens" is gone.
+* **Copy Diagnostics** puts the launch command, the serial console, logcat, the
+  checklist and the guest screen size on the clipboard and in
+  `logs/diagnostics.txt`.
+* Two AVDs: `C17VM` (base) and `C17VM-GSI` (super image), both
+  `1256x2760 @ 445 dpi`.
+
+## Crashes found and fixed while testing on the real archives
+
+These were not cosmetic. Each is described in
+[`docs/MILESTONES.md`](MILESTONES.md) with the log that showed it.
+
+1. **Every import hung forever.** `ZipPeek` kept the parent's copy of the pipe
+   write end open, so reading a member smaller than the read buffer never saw
+   EOF. Import of the 865 MB base and the 16 MB platform-tools archive both
+   blocked indefinitely. The write end is now closed in the parent.
+2. **Importing deleted the user's own file.** `install` removed the archive
+   without checking where it came from, so importing the same zip twice failed
+   with "not a C17VM component". Only archives inside C17VM's `downloads/` are
+   deleted now.
+3. **SHA-256 ran at about 1 MB/s.** A per-byte Swift loop with a fresh array per
+   64-byte block made an 865 MB hash take longer than 15 minutes. CryptoKit is
+   used on macOS; the fallback hashes blocks without allocating. The same file
+   now hashes in 4.6 s and matches `ffccd67f…0c57e`.
+4. **`prepare platformTools` was rejected** by the CLI's item lookup, because it
+   compared a lowercased name with a camelCase `rawValue`. Caught by CI, fixed
+   by case-folding both sides.
+5. **The screen had no source at all.** VNC is replaced by adb screencap.
 
 ## Verified for this release
 
-* SHA-256 implementation matches `sha256sum` on the base, emulator and GSI
-  archives.
-* A base download killed at 758,267,904 bytes resumed to 865,756,849 bytes and
-  passed verification.
-* A 3.4 GB GSI download resumed, verified (`13919439…45552`), extracted to
-  6,851,592,192 bytes and passed the ext4 check.
-* A corrupted archive is rejected; a download that does not fit is refused
-  before any bytes are written (`need 2.37 GB, have 67.1 MB`).
-* `C17VM.app` and `C17VM.dmg` build on `macos-15` (arm64), the DMG verifies,
-  and `c17vm-setup` runs from a copy installed out of the mounted DMG.
-* From that fresh DMG install the setup downloads the Android 17 base
-  (865,756,849 bytes in about 40 s) and the emulator (417,393,611 bytes in
-  about 17 s), verifies both SHA-256 values, extracts them into
-  `$RUNNER_TEMP/c17vm-home`, reports `base ready` / `emulator ready` and writes
-  `avd/C17VM.avd/config.ini`.
-* On a clean local home (`prepare all`) the same code path installs base,
-  emulator **and** the ColorOS GSI: `status` prints `base ready`,
-  `emulator ready`, `gsi ready`, the downloads directory is empty afterwards,
-  `gsi/…/system.img` is 6,851,592,192 bytes with ext4 magic `53ef`, and
-  `emulator/emulator` is executable.
+On a Linux x86_64 host, against the real archives:
+
+* `identify` on the base archive reports five roles resolved by content:
+  `metadataKey`, `kernel`, `ramdisk`, `system` (GPT with `vbmeta` and `super`),
+  `vendor`, and the archive kind `androidBase`.
+* `import` of that renamed archive into a clean home installs all five files,
+  passes the checklist, and leaves the source file untouched.
+* `prepare platformTools` installs `adb`; `checklist` prints `[OK  ] adb`.
+* The super image is built and re-verified:
+  `super 6853492736 bytes, system 6851592192 bytes at 1048576, 1 partition(s)`.
+  An independent Python parse of the same file confirms the GPT, both geometry
+  SHA-256s, the metadata header and table SHA-256s, the `system` extent and the
+  first MiB of the GSI.
+* A file dropped into a watched folder is offered for import.
+
+From a DMG installed on the arm64 `macos-15` runner (CI):
+
+* `C17VM.app` and `C17VM.dmg` build, the DMG verifies, and
+  `c17vm-setup` runs from a copy installed out of the mounted DMG.
+* `prepare base`, `prepare emulator` and `prepare platformTools` install from
+  that copy; `base`, `emulator` and `adb` report `ready`; the two AVDs are
+  written with `hw.lcd.width=1256`, `hw.lcd.height=2760`, `hw.lcd.density=445`.
+* `prepare gsi`, `super` and the GSI checklist complete.
 
 ## What still fails
 
-* **Android does not boot on either machine used for this work.** The Linux
-  x86_64 host has no macOS, HVF or `/dev/kvm`; the emulator accepts the arm64
-  image there but exits at `qemu-system-aarch64: PCI bus not available for hda`
-  because the x86_64 build of `ranchu` has no PCI bus and the emulator always
-  emits `-soundhw`.
-* **The screen is not wired up.** The emulator's headless QEMU rejects VNC
-  (`VNC supports only guest GPU, add "-gpu guest" option`) even with
-  `-gpu guest` present, so the app's screen view stays empty. Kernel log and
-  logcat do work.
-* **The arm64 macOS runner cannot virtualise.** It is a VM without nested
-  virtualisation, so the emulator reaches QEMU and stops with
+* **No Android has booted anywhere yet.** I could not observe a boot on the
+  machine this release was built on: it is Linux x86_64 with no macOS, no
+  Hypervisor.framework and no `/dev/kvm`. The arm64 `macos-15` runner is itself
+  a VM without nested virtualisation, so the emulator stops at
   `HVF error: HV_UNSUPPORTED` / `failed to initialize HVF: Invalid argument`.
-  The app now retries with `-accel off` plus `ANDROID_I_WANT_MY_TCG=yes` in
-  that case, but a TCG boot of Android 17 was not observed to completion, so
-  boot is **not** claimed. On a
-  real Apple Silicon Mac with Hypervisor.framework the HVF path is the one that
-  runs.
-* **The ColorOS GSI is not booted.** The GSI is a raw ext4 `system.img`, while
-  the Android 17 vendor fstab mounts `/system` from a logical partition inside
-  `super`. Mode "ColorOS 17 GSI" therefore refuses to start with an explanation
-  instead of showing a black screen. The fix (building a `super` image with
-  `lpmake`) is described in `docs/GSI-BOOT.md` and is not implemented.
-* Milestones 3–9 (system_server, lock screen, input, audio, fingerprint,
-  camera, all-from-the-app) are blocked by the two items above and are not
-  claimed.
+  The app retries there with `-accel off`, `-qemu -accel tcg` and
+  `ANDROID_I_WANT_MY_TCG=yes`; whether software emulation of API 37 reaches the
+  launcher is **not** known.
+* **The screen, touch, keys, audio, fingerprint and camera are therefore
+  unproven.** The code paths exist (`adb screencap`, `adb shell input`,
+  `finger touch` on the emulator console) but no frame has been seen. Milestones
+  1–9 in [`docs/MILESTONES.md`](MILESTONES.md) stay **Not verified**.
+* **The super image is structurally verified, not boot-verified.** Android
+  accepting it is exactly what milestone 2 tests.
+* **A real Apple Silicon Mac has not run this build.** If Hypervisor.framework
+  is available there, the HVF path is the one that runs; that is the next thing
+  to try, and `Copy Diagnostics` will contain the serial console if it fails.
 
-The `macos-15` CI job runs the same setup and a real base boot attempt on
-Apple Silicon; its `boot-logs` artifact contains `boot.log` for that run. Treat
-those logs, not this text, as the source of truth for whether the base boots.
+Treat the `boot-logs` artifact of the `macos` job as the source of truth for
+how far a boot gets. This release does not claim a working phone.
 
 ## Install
 
 1. Open `C17VM.dmg` and drag **C17VM** to Applications.
-2. Launch it and click **Set Up C17VM**. About 16 GB of free space is needed
-   at peak (10.3 GB for the GSI step).
-3. Leave **Android 17 base** selected and press Start.
+2. Launch it and click **Set Up C17VM**. Peak disk use is about 17 GB (the GSI
+   step needs 10.3 GB, the super image another 6.9 GB).
+3. Leave **Android 17 base** selected and press **Start**.
+4. If anything fails, press **Copy Diagnostics** and attach the text.
 
 Requirements: Apple Silicon Mac, macOS 14 or later. Intel Macs are not
 supported: the base and the GSI are arm64.
