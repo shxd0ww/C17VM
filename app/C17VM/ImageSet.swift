@@ -140,6 +140,14 @@ enum ImageSet {
     /// …/userdata-qemu.img", which used to surface only after the launch.
     static func bootFileCheck(paths: AppPaths) -> Check {
         let fm = FileManager.default
+        // Nothing is prepared before the first GSI boot; the folder is created
+        // by GSIBoot.prepare, so an absent folder is not a failure.
+        guard fm.fileExists(atPath: paths.gsiSystemImageDir.path) else {
+            return Check(role: .gsiSystem, title: "Shared boot files for the GSI",
+                         path: paths.gsiSystemImageDir, status: .optional,
+                         detail: "Copied from the base on the first GSI boot.",
+                         isRequired: false)
+        }
         let missing = GSIBoot.linkedFiles.filter {
             !fm.fileExists(atPath: paths.gsiSystemImageDir.appendingPathComponent($0).path)
         }
