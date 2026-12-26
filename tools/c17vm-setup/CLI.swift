@@ -48,7 +48,7 @@ struct C17VMSetup {
     static func describe(_ core: SetupCore, _ item: SetupItem) {
         let state = core.itemState(item)
         let status = core.isReady(item) ? "ready" : state.status
-        print("  \(item.rawValue.padding(toLength: 9, withPad: " ", startingAt: 0))"
+        print("  \(item.rawValue.padding(toLength: 14, withPad: " ", startingAt: 0))"
               + "\(status.padding(toLength: 12, withPad: " ", startingAt: 0))"
               + state.message)
     }
@@ -60,7 +60,9 @@ struct C17VMSetup {
     static func item(named name: String) -> SetupItem? {
         switch name.lowercased() {
         case "tools", "adb", "platform-tools": return .platformTools
-        default: return SetupItem(rawValue: name.lowercased())
+        default:
+            let wanted = name.lowercased()
+            return SetupItem.allCases.first { $0.rawValue.lowercased() == wanted }
         }
     }
 

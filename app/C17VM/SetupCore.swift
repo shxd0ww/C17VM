@@ -432,7 +432,10 @@ final class SetupCore {
 
         // Delete only C17VM's own download; a file the user imported stays
         // where it is until they choose to remove it.
-        if isOwnedArchive(archive) { try? FileManager.default.removeItem(at: archive) }
+        let keep = ProcessInfo.processInfo.environment["C17VM_KEEP_ARCHIVE"] != nil
+        if !keep, isOwnedArchive(archive) {
+            try? FileManager.default.removeItem(at: archive)
+        }
         progress(SetupProgress(stage: .ready, fraction: 1,
                                message: itemState.message, bytesPerSecond: 0))
     }

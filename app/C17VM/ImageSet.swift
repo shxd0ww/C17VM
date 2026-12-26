@@ -107,10 +107,11 @@ enum ImageSet {
             let missing = required.filter { !names.contains($0) }
             let hasSuper = missing.isEmpty && DiskImage.hasSuperLayout(path)
             if hasSuper {
-                let extras = preferred.filter { names.contains($0) }
-                let suffix = extras.isEmpty ? "" : " (+ \(extras.joined(separator: ", ")))"
+                let extras = preferred.filter { names.contains($0) && !required.contains($0) }
+                let suffix = extras.isEmpty ? "" : "; also \(extras.joined(separator: ", "))"
                 return Check(role: requirement.role, title: requirement.title, path: path,
-                             status: .ok, detail: "GPT with \(names.joined(separator: ", "))\(suffix).",
+                             status: .ok,
+                             detail: "GPT with \(names.joined(separator: ", "))\(suffix), liblp geometry intact.",
                              isRequired: requirement.isRequired)
             }
             let detail = missing.isEmpty

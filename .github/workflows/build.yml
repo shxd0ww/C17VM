@@ -52,6 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           export C17VM_HOME=/tmp/c17vm-home
+          export C17VM_KEEP_ARCHIVE=1
           ./dist/c17vm-setup prepare base
           ./dist/c17vm-setup verify base
           base="$C17VM_HOME/system-images/android-37.0/default/arm64-v8a"
