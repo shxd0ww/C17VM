@@ -96,7 +96,9 @@ From a DMG installed on the arm64 `macos-15` runner (CI):
 * `prepare base`, `prepare emulator` and `prepare platformTools` install from
   that copy; `base`, `emulator` and `adb` report `ready`; the two AVDs are
   written with `hw.lcd.width=1256`, `hw.lcd.height=2760`, `hw.lcd.density=445`.
-* `prepare gsi`, `super` and the GSI checklist complete. On the runner the
+* `prepare gsi`, `super` and the GSI checklist complete. An interrupted
+  download resumed at `36% 1.24 GB of 3.44 GB` instead of restarting, and the
+  resumed file matched the pinned SHA-256 `13919439…45552`. On the runner the
   super image is byte-identical in size to the local build:
   `super 6853492736 bytes, system 6851592192 bytes at 1048576, 1 partition(s)`.
 * The installed app prints both emulator command lines, and CI asserts them:
