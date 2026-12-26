@@ -283,58 +283,67 @@ jobs:
           grep -q "ANDROID_I_WANT_MY_TCG=yes" "$RUNNER_TEMP/args-software.txt"
 
       - name: Boot the plain Android 17 base (may fail; logs are kept)
-        id: boot-base
         continue-on-error: true
         run: |
           set -uo pipefail
           export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
           APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          # Redirect to a file rather than piping to tee: a surviving child of
-          # the emulator would hold the pipe open and tee would never exit.
-          timeout 1500 "$APP" boot 900 > "$RUNNER_TEMP/boot-base.log" 2>&1
-          echo "boot exit: $?"
-          grep -E "init: init first stage started|zygote|surfaceflinger|boot_completed" \
+          # macOS runners have no GNU timeout, and piping to tee would wait for
+          # EOF if an emulator child survived. Background the app, poll it, kill.
+          run_bounded() {
+            local limit=$1 log=$2; shift 2
+            "$@" > "$log" 2>&1 &
+            local pid=$! waited=0
+            while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt "$limit" ]; do
+              sleep 5; waited=$((waited + 5))
+            done
+            if kill -0 "$pid" 2>/dev/null; then
+              echo "still running after ${limit}s; killing pid $pid"
+              kill -9 "$pid" 2>/dev/null || true
+            fi
+            wait "$pid" 2>/dev/null
+            echo "exit: $?"
+          }
+          run_bounded 1500 "$RUNNER_TEMP/boot-base.log" "$APP" boot 900
+          grep -E "init: init first stage started|zygote|surfaceflinger|boot_completed|noHypervisor|HVF|HV_UNSUPPORTED" \
             "$RUNNER_TEMP/boot-base.log" | tail -20 || true
           cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-base.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-base.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/emulator.log" "$RUNNER_TEMP/emulator-base.log" 2>/dev/null || true
-          timeout 120 "$APP" screen "$RUNNER_TEMP/screen-base.png" || true
-          timeout 120 "$APP" diagnostics > "$RUNNER_TEMP/diagnostics-base.txt" || true
+          run_bounded 180 "$RUNNER_TEMP/screen-base.txt" "$APP" screen "$RUNNER_TEMP/screen-base.png"
+          run_bounded 180 "$RUNNER_TEMP/diagnostics-base.txt" "$APP" diagnostics
           exit 0
 
       - name: Boot the ColorOS 17 GSI (may fail; logs are kept)
-        id: boot-gsi
         continue-on-error: true
         run: |
           set -uo pipefail
           export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
           APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          timeout 1500 "$APP" boot 900 gsi > "$RUNNER_TEMP/boot-gsi.log" 2>&1
-          echo "boot exit: $?"
-          grep -E "init: init first stage started|zygote|surfaceflinger|boot_completed" \
+          # macOS runners have no GNU timeout, and piping to tee would wait for
+          # EOF if an emulator child survived. Background the app, poll it, kill.
+          run_bounded() {
+            local limit=$1 log=$2; shift 2
+            "$@" > "$log" 2>&1 &
+            local pid=$! waited=0
+            while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt "$limit" ]; do
+              sleep 5; waited=$((waited + 5))
+            done
+            if kill -0 "$pid" 2>/dev/null; then
+              echo "still running after ${limit}s; killing pid $pid"
+              kill -9 "$pid" 2>/dev/null || true
+            fi
+            wait "$pid" 2>/dev/null
+            echo "exit: $?"
+          }
+          run_bounded 1500 "$RUNNER_TEMP/boot-gsi.log" "$APP" boot 900 gsi
+          grep -E "init: init first stage started|zygote|surfaceflinger|boot_completed|noHypervisor|HVF|HV_UNSUPPORTED" \
             "$RUNNER_TEMP/boot-gsi.log" | tail -20 || true
           cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-gsi.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-gsi.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/emulator.log" "$RUNNER_TEMP/emulator-gsi.log" 2>/dev/null || true
-          timeout 120 "$APP" screen "$RUNNER_TEMP/screen-gsi.png" || true
-          timeout 120 "$APP" diagnostics > "$RUNNER_TEMP/diagnostics-gsi.txt" || true
-          exit 0
-
-      - name: Software emulation attempt (dispatch only)
-        if: github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        timeout-minutes: 70
-        run: |
-          set -uo pipefail
-          export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
-          APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          timeout 4200 "$APP" boot 3600 > "$RUNNER_TEMP/boot-tcg.log" 2>&1
-          echo "boot exit: $?"
-          grep -E "init: init first stage started|zygote|surfaceflinger|boot_completed"             "$RUNNER_TEMP/boot-tcg.log" | tail -20 || true
-          cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-tcg.log" 2>/dev/null || true
-          cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-tcg.log" 2>/dev/null || true
-          cp "$C17VM_HOME/logs/emulator.log" "$RUNNER_TEMP/emulator-tcg.log" 2>/dev/null || true
-          timeout 120 "$APP" diagnostics > "$RUNNER_TEMP/diagnostics-tcg.txt" || true
+          run_bounded 180 "$RUNNER_TEMP/screen-gsi.txt" "$APP" screen "$RUNNER_TEMP/screen-gsi.png"
+          run_bounded 180 "$RUNNER_TEMP/diagnostics-gsi.txt" "$APP" diagnostics
           exit 0
 
       - name: Collect logs
