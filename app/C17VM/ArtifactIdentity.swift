@@ -169,17 +169,8 @@ enum ZipPeek {
             return nil
         }
         try? pipe.fileHandleForWriting.close()
-        let handle = pipe.fileHandleForReading
-        var data = Data()
-        let deadline = Date().addingTimeInterval(20)
-        while data.count < count, Date() < deadline {
-            let chunk = handle.availableData
-            if chunk.isEmpty { break }
-            data.append(chunk)
-        }
-        try? handle.close()
-        if process.isRunning { process.terminate() }
-        process.waitUntilExit()
+        let data = ProcessIO.read(pipe.fileHandleForReading, limit: count, timeout: 20)
+        ProcessIO.terminate(process)
         return data.isEmpty ? nil : data
     }
 }

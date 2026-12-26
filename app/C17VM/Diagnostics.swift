@@ -22,7 +22,8 @@ enum Diagnostics {
         lines.append("boot mode: \(mode.title) (\(mode.avdName))")
         lines.append("app state: \(state)")
         lines.append("adb online: \(adbOnline ? "yes" : "no")")
-        lines.append("gest screen: \(guestSize ?? "unknown") at \(guestDensity ?? "unknown")")
+        lines.append("guest screen: \(guestSize ?? "unknown") at \(guestDensity ?? "unknown")")
+        lines.append("hypervisor: \(EmulatorLauncher.hypervisorSupport() ?? "not reported on this host")")
         lines.append("display profile: \(display.name) \(display.widthPixels)x\(display.heightPixels)"
             + " @\(display.densityDPI) dpi, \(display.aspectLabel), "
             + String(format: "%.1f x %.1f mm", display.activeWidthMM, display.activeHeightMM))
@@ -48,6 +49,12 @@ enum Diagnostics {
         lines.append("")
         lines.append("launch command")
         lines.append("  \(paths.emulatorBinary.path) " + lastArguments.joined(separator: " "))
+        let launcher = EmulatorLauncher()
+        let environment = launcher.launchEnvironment(paths: paths).sorted { $0.key < $1.key }
+        lines.append("environment")
+        for (key, value) in environment where key.hasPrefix("ANDROID") || key == "QT_QPA_PLATFORM" {
+            lines.append("  \(key)=\(value)")
+        }
         lines.append("")
         for (title, url, limit) in [("serial console (emulator.log)", paths.emulatorLogURL, 200),
                                     ("logcat", paths.logcatURL, 120),

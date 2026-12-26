@@ -19,6 +19,7 @@ swiftc -O -parse-as-library -o "$OUT" \
     "$ROOT"/app/C17VM/SuperImageBuilder.swift \
     "$ROOT"/app/C17VM/GSIBoot.swift \
     "$ROOT"/app/C17VM/ADBClient.swift \
+    "$ROOT"/app/C17VM/ProcessIO.swift \
     "$ROOT"/app/C17VM/Diagnostics.swift \
     "$ROOT"/app/C17VM/DownloadsWatcher.swift \
     "$ROOT"/app/C17VM/SHA256.swift \
