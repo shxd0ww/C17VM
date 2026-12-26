@@ -11,6 +11,16 @@ mkdir -p "$(dirname "$OUT")"
 
 swiftc -O -parse-as-library -o "$OUT" \
     "$ROOT"/app/C17VM/Paths.swift \
+    "$ROOT"/app/C17VM/DiskImage.swift \
+    "$ROOT"/app/C17VM/ArtifactIdentity.swift \
+    "$ROOT"/app/C17VM/ArchiveInspector.swift \
+    "$ROOT"/app/C17VM/ImageSet.swift \
+    "$ROOT"/app/C17VM/PhoneProfile.swift \
+    "$ROOT"/app/C17VM/SuperImageBuilder.swift \
+    "$ROOT"/app/C17VM/GSIBoot.swift \
+    "$ROOT"/app/C17VM/ADBClient.swift \
+    "$ROOT"/app/C17VM/Diagnostics.swift \
+    "$ROOT"/app/C17VM/DownloadsWatcher.swift \
     "$ROOT"/app/C17VM/SHA256.swift \
     "$ROOT"/app/C17VM/ZipInfo.swift \
     "$ROOT"/app/C17VM/Downloader.swift \

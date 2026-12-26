@@ -19,19 +19,19 @@ defaults:
 
 jobs:
   # The GSI is 3.4 GB compressed and 6.85 GB extracted. A Linux runner has the
-  # disk headroom, and the setup engine is platform independent, so the GSI
-  # path is verified here on every push.
+  # disk headroom, and the setup engine is platform independent, so install,
+  # identification and super-image paths are verified here on every push.
   gsi-setup:
     runs-on: ubuntu-latest
     container: swift:6.2
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
       - name: Install tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends unzip ca-certificates
+          apt-get install -y --no-install-recommends unzip ca-certificates python3
 
       - name: Build setup CLI
         run: ./scripts/build-cli.sh
@@ -42,15 +42,115 @@ jobs:
           export C17VM_HOME=/tmp/c17vm-home
           ./dist/c17vm-setup prepare gsi
           ./dist/c17vm-setup verify gsi
-          test -f "$C17VM_HOME/gsi/13919439e823d0df07cd644c15bf875d537fe2d2d139d62dbba19f29d1345552/system.img"
-          # ext4 superblock magic at offset 1080
           gsi_image="$C17VM_HOME/gsi/13919439e823d0df07cd644c15bf875d537fe2d2d139d62dbba19f29d1345552/system.img"
+          test -f "$gsi_image"
+          # ext4 superblock magic at offset 1080
           test "$(od -An -tx1 -j 1080 -N 2 "$gsi_image" | tr -d ' \n')" = "53ef"
-          # status exits 1 while base and emulator are missing; this job only
-          # proves the GSI.
-          status_out=$(./dist/c17vm-setup status || true)
-          echo "$status_out"
-          grep -q "gsi      ready" <<< "$status_out"
+          ./dist/c17vm-setup checklist
+
+      - name: Download and install the API 37 base
+        run: |
+          set -euo pipefail
+          export C17VM_HOME=/tmp/c17vm-home
+          ./dist/c17vm-setup prepare base
+          ./dist/c17vm-setup verify base
+          base="$C17VM_HOME/system-images/android-37.0/default/arm64-v8a"
+          for name in system.img vendor.img kernel-ranchu ramdisk.img encryptionkey.img; do
+            test -f "$base/$name"
+          done
+          ./dist/c17vm-setup checklist | tee /tmp/checklist.log
+          grep -q "base images" /tmp/checklist.log
+
+      - name: Identify a base archive from its bytes, whatever it is called
+        run: |
+          set -euo pipefail
+          export C17VM_HOME=/tmp/c17vm-home
+          cp "$C17VM_HOME/downloads/base.zip" /tmp/renamed-download-9f3a71.zip
+          ./dist/c17vm-setup identify /tmp/renamed-download-9f3a71.zip | tee /tmp/identify.log
+          grep -q "androidBase" /tmp/identify.log
+          grep -q "metadataKey" /tmp/identify.log
+          grep -q "kernel" /tmp/identify.log
+
+      - name: Import the base archive into a clean home (backup path)
+        run: |
+          set -euo pipefail
+          export C17VM_HOME=/tmp/c17vm-import
+          ./dist/c17vm-setup import /tmp/renamed-download-9f3a71.zip
+          base="$C17VM_HOME/system-images/android-37.0/default/arm64-v8a"
+          for name in system.img vendor.img kernel-ranchu ramdisk.img encryptionkey.img; do
+            test -f "$base/$name"
+          done
+          # The user's own file is never deleted.
+          test -f /tmp/renamed-download-9f3a71.zip
+          ./dist/c17vm-setup checklist | tee /tmp/checklist-import.log
+          ./dist/c17vm-setup status || true
+
+      - name: Import the GSI archive and build the super image
+        run: |
+          set -euo pipefail
+          export C17VM_HOME=/tmp/c17vm-import
+          cp /tmp/c17vm-home/downloads/gsi.zip /tmp/renamed-gsi.zip
+          ./dist/c17vm-setup identify /tmp/renamed-gsi.zip
+          ./dist/c17vm-setup import /tmp/renamed-gsi.zip
+          ./dist/c17vm-setup super | tee /tmp/super.log
+          grep -q "system 6851592192 bytes" /tmp/super.log
+          python3 - <<'PY'
+          import hashlib, struct
+          path = "/tmp/c17vm-import/gsi/super.img"
+          f = open(path, "rb")
+          f.seek(512)
+          header = f.read(92)
+          assert header[:8] == b"EFI PART", "no GPT"
+          entries_lba = struct.unpack_from("<Q", header, 72)[0]
+          count = struct.unpack_from("<I", header, 80)[0]
+          f.seek(entries_lba * 512)
+          entries = f.read(count * 128)
+          super_off = None
+          for i in range(count):
+              entry = entries[i * 128:(i + 1) * 128]
+              if entry[:16] == b"\0" * 16:
+                  continue
+              name = entry[56:128].decode("utf-16-le").rstrip("\0")
+              if name == "super":
+                  first, last = struct.unpack_from("<QQ", entry, 32)
+                  super_off = first * 512
+          assert super_off is not None, "no super partition"
+          f.seek(super_off + 4096)
+          geometry = bytearray(f.read(4096))
+          stored = bytes(geometry[8:40])
+          zeroed = bytearray(geometry[:52])
+          zeroed[8:40] = b"\0" * 32
+          assert hashlib.sha256(bytes(zeroed)).digest() == stored, "geometry checksum"
+          f.seek(super_off + 12288)
+          block = bytearray(f.read(128))
+          stored = bytes(block[12:44])
+          zeroed = bytearray(block)
+          zeroed[12:44] = b"\0" * 32
+          assert hashlib.sha256(bytes(zeroed)).digest() == stored, "metadata header checksum"
+          tables_size = struct.unpack_from("<I", block, 44)[0]
+          tables = f.read(tables_size)
+          assert hashlib.sha256(tables).digest() == bytes(block[48:80]), "tables checksum"
+          assert tables[0:36].rstrip(b"\0") == b"system"
+          extent_off = struct.unpack_from("<I", block, 92)[0]
+          sectors, target_type, target_data = struct.unpack_from("<QII", tables, extent_off)
+          assert target_type == 0
+          assert sectors * 512 == 6851592192, sectors
+          f.seek(super_off + target_data * 512)
+          first_mb = f.read(1 << 20)
+          gsi = open("/tmp/c17vm-import/gsi/13919439e823d0df07cd644c15bf875d537fe2d2d139d62dbba19f29d1345552/system.img", "rb")
+          assert gsi.read(1 << 20) == first_mb, "GSI start differs"
+          print("super image structure and GSI bytes verified")
+          PY
+          ./dist/c17vm-setup checklist
+
+      - name: Offer a file dropped into Downloads
+        run: |
+          set -euo pipefail
+          export C17VM_HOME=/tmp/c17vm-watch
+          mkdir -p /tmp/watch-downloads
+          cp /tmp/renamed-download-9f3a71.zip /tmp/watch-downloads/some-download.zip
+          C17VM_DOWNLOADS=/tmp/watch-downloads ./dist/c17vm-setup watch 20 | tee /tmp/watch.log
+          grep -qi "androidBase" /tmp/watch.log
 
       - name: Reject a corrupted archive
         run: |
@@ -73,9 +173,19 @@ jobs:
           fi
           grep -q "Not enough free disk space" /tmp/space.log
 
+      - name: Reject a file that is not a C17VM component
+        run: |
+          set -euo pipefail
+          export C17VM_HOME=/tmp/c17vm-junk
+          head -c 4096 /dev/urandom > /tmp/junk.zip
+          if ./dist/c17vm-setup import /tmp/junk.zip; then
+            echo "junk was accepted" >&2
+            exit 1
+          fi
+
   macos:
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
 
@@ -122,40 +232,68 @@ jobs:
           export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
           APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
           "$APP" paths
-          set +e
-          "$APP" prepare base
-          echo "prepare base exit: $?"
-          set -e
-          find "$C17VM_HOME" -maxdepth 4 | head -30 || true
-          ls -la "$C17VM_HOME" || true
           "$APP" prepare base
           "$APP" prepare emulator
+          "$APP" prepare platformTools
           "$APP" verify base
           "$APP" verify emulator
-          # status exits 1 while the GSI is missing; the GSI is verified on Linux.
-          status_out=$("$APP" status || true)
-          echo "$status_out"
-          grep -q "base     ready" <<< "$status_out"
-          grep -q "emulator ready" <<< "$status_out"
+          "$APP" checklist | tee "$RUNNER_TEMP/checklist.log"
           test -x "$C17VM_HOME/emulator/emulator"
+          test -x "$C17VM_HOME/platform-tools/adb"
           test -f "$C17VM_HOME/system-images/android-37.0/default/arm64-v8a/system.img"
-          # The AVD the app writes must be accepted by the emulator.
-          "$APP" avd
+          "$APP" avd base
+          "$APP" avd gsi
           test -f "$C17VM_HOME/avd/C17VM.avd/config.ini"
+          test -f "$C17VM_HOME/avd/C17VM-GSI.avd/config.ini"
+          grep -q "hw.lcd.width=1256" "$C17VM_HOME/avd/C17VM.avd/config.ini"
+          grep -q "hw.lcd.height=2760" "$C17VM_HOME/avd/C17VM.avd/config.ini"
+          grep -q "hw.lcd.density=445" "$C17VM_HOME/avd/C17VM.avd/config.ini"
+
+      - name: Download the ColorOS GSI and build the super image
+        run: |
+          set -euo pipefail
+          export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
+          APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
+          "$APP" prepare gsi
+          "$APP" verify gsi
+          "$APP" super | tee "$RUNNER_TEMP/super.log"
+          grep -q "system 6851592192 bytes" "$RUNNER_TEMP/super.log"
+          "$APP" checklist | tee "$RUNNER_TEMP/checklist-full.log"
 
       - name: Boot the plain Android 17 base (may fail; logs are kept)
+        id: boot-base
         continue-on-error: true
         run: |
           set -uo pipefail
           export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
           APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          "$APP" boot 600 2>&1 | tee "$RUNNER_TEMP/boot.log"
-          status=${PIPESTATUS[0]}
-          echo "boot exit: $status"
-          grep -E "init: init first stage started|zygote|surfaceflinger|sys.boot_completed" \
-            "$RUNNER_TEMP/boot.log" | tail -20 || true
-          cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel.log" 2>/dev/null || true
-          cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat.log" 2>/dev/null || true
+          "$APP" boot 900 2>&1 | tee "$RUNNER_TEMP/boot-base.log"
+          echo "boot exit: ${PIPESTATUS[0]}"
+          grep -E "init: init first stage started|zygote|surfaceflinger|boot_completed" \
+            "$RUNNER_TEMP/boot-base.log" | tail -20 || true
+          cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-base.log" 2>/dev/null || true
+          cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-base.log" 2>/dev/null || true
+          cp "$C17VM_HOME/logs/emulator.log" "$RUNNER_TEMP/emulator-base.log" 2>/dev/null || true
+          "$APP" screen "$RUNNER_TEMP/screen-base.png" || true
+          "$APP" diagnostics > "$RUNNER_TEMP/diagnostics-base.txt" || true
+          exit 0
+
+      - name: Boot the ColorOS 17 GSI (may fail; logs are kept)
+        id: boot-gsi
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
+          APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
+          "$APP" boot 900 gsi 2>&1 | tee "$RUNNER_TEMP/boot-gsi.log"
+          echo "boot exit: ${PIPESTATUS[0]}"
+          grep -E "init: init first stage started|zygote|surfaceflinger|boot_completed" \
+            "$RUNNER_TEMP/boot-gsi.log" | tail -20 || true
+          cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-gsi.log" 2>/dev/null || true
+          cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-gsi.log" 2>/dev/null || true
+          cp "$C17VM_HOME/logs/emulator.log" "$RUNNER_TEMP/emulator-gsi.log" 2>/dev/null || true
+          "$APP" screen "$RUNNER_TEMP/screen-gsi.png" || true
+          "$APP" diagnostics > "$RUNNER_TEMP/diagnostics-gsi.txt" || true
           exit 0
 
       - name: Collect logs
@@ -164,9 +302,14 @@ jobs:
         with:
           name: boot-logs
           path: |
-            ${{ runner.temp }}/boot.log
-            ${{ runner.temp }}/kernel.log
-            ${{ runner.temp }}/logcat.log
+            ${{ runner.temp }}/boot-*.log
+            ${{ runner.temp }}/kernel-*.log
+            ${{ runner.temp }}/logcat-*.log
+            ${{ runner.temp }}/emulator-*.log
+            ${{ runner.temp }}/screen-*.png
+            ${{ runner.temp }}/diagnostics-*.txt
+            ${{ runner.temp }}/checklist*.log
+            ${{ runner.temp }}/super.log
           if-no-files-found: warn
           retention-days: 14
 

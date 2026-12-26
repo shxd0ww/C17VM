@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @EnvironmentObject private var vm: VMController
     @State private var showLogs = false
+    @State private var showChecklist = true
     @State private var showImporter = false
     @State private var showSetup = false
 
@@ -18,18 +19,21 @@ struct ContentView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let candidate = vm.downloadCandidates.first {
+                importBanner(candidate)
+                Divider()
+            }
             HStack(spacing: 0) {
                 screen
-                if showLogs {
+                if showChecklist || showLogs {
                     Divider()
-                    LogView(lines: vm.logs)
-                        .frame(minWidth: 340, idealWidth: 420)
+                    sidebar
                 }
             }
             Divider()
             VirtualSensorsView()
         }
-        .frame(minWidth: 960, minHeight: 700)
+        .frame(minWidth: 980, minHeight: 720)
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: $showSetup) {
             SetupView(engine: vm.setup, paths: vm.paths)
@@ -56,6 +60,17 @@ struct ContentView: View {
         } message: {
             Text(vm.errorMessage ?? "")
         }
+        .alert("Delete the downloaded file?",
+               isPresented: Binding(get: { vm.offerToDeleteDownloads },
+                                    set: { if !$0 { vm.offerToDeleteDownloads = false } })) {
+            Button("Keep it", role: .cancel) { vm.offerToDeleteDownloads = false }
+            Button("Delete", role: .destructive) {
+                if let url = vm.lastImportedURL { vm.deleteImportedFile(url) }
+                vm.offerToDeleteDownloads = false
+            }
+        } message: {
+            Text("The files are installed in Application Support. Removing the archive frees disk space.")
+        }
         .onAppear { vm.refreshEnvironment() }
     }
 
@@ -79,28 +94,37 @@ struct ContentView: View {
             .pickerStyle(.segmented)
             .frame(width: 260)
             .disabled(vm.state == .running || vm.state == .starting)
-            .onChange(of: vm.bootMode) { _, _ in vm.errorMessage = nil }
+            .onChange(of: vm.bootMode) { _, _ in
+                vm.errorMessage = nil
+                vm.refreshEnvironment()
+            }
 
             Spacer()
 
-            if !vm.setup.allReady {
+            if !vm.baseReady || !vm.gsiReady {
                 Button {
                     showSetup = true
+                    vm.runSetup()
                 } label: {
                     Label("Set Up C17VM", systemImage: "arrow.down.circle")
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(vm.state == .running || vm.state == .starting)
+                .help("Downloads the Android 17 base, the emulator, adb and the ColorOS GSI.")
             }
 
             stateBadge
 
-            Button("Import GSI…") { showImporter = true }
+            Button("Import File…") { showImporter = true }
                 .disabled(vm.state == .running || vm.state == .starting)
+                .help("Backup path: import a base, GSI or emulator archive you already have.")
+
+            Button("Copy Diagnostics") { vm.copyDiagnostics() }
+                .help("Copies the launch command, serial log, logcat and status.")
 
             Button("Start") { vm.start() }
                 .keyboardShortcut(.return, modifiers: [])
-                .disabled(vm.state == .running || vm.state == .starting || !vm.canStart)
+                .disabled(!vm.canStart)
 
             Button("Stop") { vm.stop() }
                 .disabled(vm.state != .running && vm.state != .starting)
@@ -108,11 +132,22 @@ struct ContentView: View {
             Button("Reset") { vm.reset() }
                 .disabled(vm.state == .preparing || vm.state == .starting)
 
+            Toggle("Checklist", isOn: $showChecklist)
+                .toggleStyle(.button)
             Toggle("Logs", isOn: $showLogs)
                 .toggleStyle(.button)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
+        .overlay(alignment: .bottomLeading) {
+            if let reason = vm.startBlockReason, !vm.canStart {
+                Text("Start is disabled: \(reason)")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .padding(.leading, 16)
+                    .padding(.bottom, -14)
+            }
+        }
     }
 
     private var stateBadge: some View {
@@ -131,10 +166,35 @@ struct ContentView: View {
         switch vm.state {
         case .idle: return .gray
         case .preparing, .starting: return .orange
-        case .running: return .green
+        case .running: return vm.bootCompleted ? .green : .yellow
         case .stopping: return .orange
         case .failed: return .red
         }
+    }
+
+    // MARK: - Import banner
+
+    private func importBanner(_ candidate: DownloadsWatcher.Candidate) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "arrow.down.doc")
+                .foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Import into C17VM?")
+                    .font(.subheadline.weight(.semibold))
+                Text("\(candidate.url.lastPathComponent) · \(candidate.title) · "
+                     + SetupError.gb(candidate.size))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            Spacer()
+            Button("Import") { vm.importCandidate(candidate) }
+                .buttonStyle(.borderedProminent)
+                .disabled(vm.state != .idle)
+            Button("Not now") { vm.dismissCandidate(candidate) }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color.accentColor.opacity(0.08))
     }
 
     // MARK: - Screen
@@ -144,8 +204,10 @@ struct ContentView: View {
             Color.black
             if let frame = vm.frame {
                 ScreenView(image: frame,
-                           onPointer: { x, y, buttons in vm.pointer(x: x, y: y, buttons: buttons) },
-                           onKey: { keysym, down in vm.key(keysym: keysym, down: down) })
+                           onTap: { x, y in vm.tap(x: x, y: y) },
+                           onSwipe: { from, to in vm.swipe(from: from, to: to) },
+                           onKeyEvent: { code in vm.keyEvent(code) },
+                           onText: { text in vm.typeText(text) })
             } else {
                 placeholder
             }
@@ -158,21 +220,117 @@ struct ContentView: View {
             Image(systemName: vm.state == .running ? "hourglass" : "display")
                 .font(.system(size: 44, weight: .thin))
                 .foregroundStyle(.white.opacity(0.5))
-            Text(vm.state == .running ? "Waiting for the guest display…" : "No signal")
+            Text(vm.state == .running
+                 ? (vm.adbOnline ? "Waiting for the first frame…" : "Waiting for Android to start adb…")
+                 : "No signal")
                 .foregroundStyle(.white.opacity(0.7))
-            if !vm.baseReady {
-                Text("Run Set Up C17VM to download the Android 17 ARM64 base and the emulator.")
+            if let reason = vm.startBlockReason {
+                Text(reason)
                     .font(.caption).foregroundStyle(.orange.opacity(0.9))
-                Button("Set Up C17VM") { showSetup = true }
-                    .controlSize(.small)
-                    .padding(.top, 2)
-            } else if vm.bootMode == .gsi && !vm.gsiReady {
-                Text("Download the ColorOS 17 GSI to boot this mode.")
-                    .font(.caption).foregroundStyle(.orange.opacity(0.9))
-                Button("Set Up C17VM") { showSetup = true }
-                    .controlSize(.small)
-                    .padding(.top, 2)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
             }
+            if !vm.baseReady || !vm.gsiReady {
+                Button("Set Up C17VM") {
+                    showSetup = true
+                    vm.runSetup()
+                }
+                .controlSize(.small)
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    // MARK: - Sidebar
+
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            if showChecklist {
+                ChecklistView(checks: vm.checks,
+                              bootMode: vm.bootMode,
+                              superMessage: vm.superMessage,
+                              guestSize: vm.guestSize,
+                              guestDensity: vm.guestDensity,
+                              bootCompleted: vm.bootCompleted)
+                .frame(maxHeight: .infinity)
+            }
+            if showChecklist && showLogs { Divider() }
+            if showLogs {
+                LogView(lines: vm.logs)
+                    .frame(maxHeight: .infinity)
+            }
+        }
+        .frame(minWidth: 340, idealWidth: 400, maxWidth: 520)
+    }
+}
+
+// MARK: - Checklist
+
+struct ChecklistView: View {
+    let checks: [ImageSet.Check]
+    let bootMode: BootMode
+    let superMessage: String
+    let guestSize: String?
+    let guestDensity: String?
+    let bootCompleted: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Files").font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("\(checks.filter { $0.status == .ok }.count)/\(checks.count) ready")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(checks) { check in
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: symbol(check))
+                                .foregroundStyle(color(check))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(check.title).font(.caption.weight(.medium))
+                                Text(check.detail)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Mode: \(bootMode.title)").font(.caption.weight(.medium))
+                Text(superMessage).font(.caption2).foregroundStyle(.secondary)
+                Text("Guest screen: \(guestSize ?? "not reported")"
+                     + (guestDensity.map { " at \($0)" } ?? ""))
+                    .font(.caption2).foregroundStyle(.secondary)
+                Text(bootCompleted ? "Android reported boot completed." : "Android has not reported boot completed.")
+                    .font(.caption2)
+                    .foregroundStyle(bootCompleted ? Color.green : Color.secondary)
+            }
+        }
+        .padding(12)
+    }
+
+    private func symbol(_ check: ImageSet.Check) -> String {
+        switch check.status {
+        case .ok: return "checkmark.circle.fill"
+        case .optional: return "minus.circle"
+        case .missing: return "xmark.circle.fill"
+        case .invalid: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    private func color(_ check: ImageSet.Check) -> Color {
+        switch check.status {
+        case .ok: return .green
+        case .optional: return .secondary
+        case .missing: return .red
+        case .invalid: return .orange
         }
     }
 }
@@ -211,10 +369,12 @@ struct VirtualSensorsView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Button("Open Log Folder") {
-                    NSWorkspace.shared.open(vm.paths.logsDir)
+                HStack(spacing: 8) {
+                    Button("Open Log Folder") { NSWorkspace.shared.open(vm.paths.logsDir) }
+                        .controlSize(.small)
+                    Button("Copy Diagnostics") { vm.copyDiagnostics() }
+                        .controlSize(.small)
                 }
-                .controlSize(.small)
             }
 
             Spacer()
@@ -228,6 +388,9 @@ struct VirtualSensorsView: View {
                 Text(vm.gsiReady ? "GSI ready" : "GSI missing")
                     .font(.caption2)
                     .foregroundStyle(vm.gsiReady ? Color.secondary : Color.orange)
+                Text(vm.superReady ? "Super image ready" : "Super image not built")
+                    .font(.caption2)
+                    .foregroundStyle(vm.superReady ? Color.secondary : Color.orange)
             }
         }
         .padding(.horizontal, 16)

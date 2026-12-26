@@ -1,7 +1,11 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 
-/// Dependency-free streaming SHA-256 so the same implementation runs in the app,
-/// in the setup CLI, and in tests on any platform.
+/// Streaming SHA-256. CryptoKit does the work on macOS (hardware
+/// accelerated); the dependency-free implementation keeps the setup CLI and
+/// the tests working on Linux.
 struct SHA256 {
     private static let k: [UInt32] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
@@ -21,42 +25,55 @@ struct SHA256 {
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
     ]
-    private var buffer = [UInt8]()
+    private var pending = [UInt8]()
     private var length: UInt64 = 0
 
     mutating func update(_ data: Data) {
         length &+= UInt64(data.count)
-        buffer.append(contentsOf: data)
-        var offset = 0
-        while buffer.count - offset >= 64 {
-            compress(Array(buffer[offset..<(offset + 64)]))
-            offset += 64
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            var offset = 0
+            if !pending.isEmpty {
+                let want = min(64 - pending.count, raw.count)
+                pending.append(contentsOf: UnsafeRawBufferPointer(rebasing: raw[0..<want]))
+                offset += want
+                if pending.count == 64 {
+                    pending.withUnsafeBytes { compress($0, at: 0) }
+                    pending.removeAll(keepingCapacity: true)
+                }
+            }
+            while raw.count - offset >= 64 {
+                compress(raw, at: offset)
+                offset += 64
+            }
+            if offset < raw.count {
+                pending.append(contentsOf: UnsafeRawBufferPointer(rebasing: raw[offset..<raw.count]))
+            }
         }
-        if offset > 0 { buffer.removeFirst(offset) }
     }
 
     mutating func finalize() -> String {
         let bitLength = length &* 8
-        buffer.append(0x80)
-        while buffer.count % 64 != 56 { buffer.append(0) }
+        var tail = pending
+        tail.append(0x80)
+        while tail.count % 64 != 56 { tail.append(0) }
         for shift in stride(from: 56, through: 0, by: -8) {
-            buffer.append(UInt8((bitLength >> UInt64(shift)) & 0xff))
+            tail.append(UInt8((bitLength >> UInt64(shift)) & 0xff))
         }
-        var offset = 0
-        while offset < buffer.count {
-            compress(Array(buffer[offset..<(offset + 64)]))
-            offset += 64
+        tail.withUnsafeBytes { raw in
+            var offset = 0
+            while offset < raw.count {
+                compress(raw, at: offset)
+                offset += 64
+            }
         }
-        buffer.removeAll()
+        pending.removeAll()
         return h.map { String(format: "%08x", $0) }.joined()
     }
 
-    private mutating func compress(_ block: [UInt8]) {
+    private mutating func compress(_ raw: UnsafeRawBufferPointer, at offset: Int) {
         var w = [UInt32](repeating: 0, count: 64)
         for i in 0..<16 {
-            let j = i * 4
-            w[i] = (UInt32(block[j]) << 24) | (UInt32(block[j + 1]) << 16)
-                | (UInt32(block[j + 2]) << 8) | UInt32(block[j + 3])
+            w[i] = raw.loadUnaligned(fromByteOffset: offset + i * 4, as: UInt32.self).bigEndian
         }
         for i in 16..<64 {
             let s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3)
@@ -85,10 +102,20 @@ struct SHA256 {
         (value >> amount) | (value << (32 - amount))
     }
 
-    static func hash(fileAt url: URL, chunk: Int = 1 << 20,
+    static func hash(fileAt url: URL, chunk: Int = 4 << 20,
                      progress: ((Int64) -> Void)? = nil) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
+        #if canImport(CryptoKit)
+        var hasher = CryptoKit.SHA256()
+        var read: Int64 = 0
+        while let data = try handle.read(upToCount: chunk), !data.isEmpty {
+            hasher.update(data: data)
+            read += Int64(data.count)
+            progress?(read)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        #else
         var hasher = SHA256()
         var read: Int64 = 0
         while let data = try handle.read(upToCount: chunk), !data.isEmpty {
@@ -97,6 +124,7 @@ struct SHA256 {
             progress?(read)
         }
         return hasher.finalize()
+        #endif
     }
 
     static func hash(_ data: Data) -> String {

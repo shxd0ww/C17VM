@@ -21,9 +21,16 @@ struct C17VMSetup {
           verify-hash <item>  hash a downloaded archive and compare
           paths               print the storage layout
           avd                 write the AVD the app uses
-          boot [seconds]      start the base and watch the kernel log
+          identify <path>     say what a file is, from its bytes
+          checklist           every required file, with the reason when missing
+          import <path>       install a base, GSI or emulator you already have
+          super               build the ColorOS super image and verify it
+          diagnostics         print the report behind Copy Diagnostics
+          watch [seconds]     list base/GSI files found in Downloads
+          screen <out.png>    save one guest screenshot through adb
+          boot [seconds] [gsi]  start the emulator and watch the serial console
 
-        items: base, emulator, gsi, all
+        items: base, emulator, gsi, platformTools (or tools), all
         Storage root: \(AppPaths().root.path) (override with C17VM_HOME)
         """)
         exit(2)
@@ -51,7 +58,10 @@ struct C17VMSetup {
     }
 
     static func item(named name: String) -> SetupItem? {
-        SetupItem(rawValue: name.lowercased())
+        switch name.lowercased() {
+        case "tools", "adb", "platform-tools": return .platformTools
+        default: return SetupItem(rawValue: name.lowercased())
+        }
     }
 
     static func main() async throws {
@@ -144,8 +154,16 @@ struct C17VMSetup {
 
         case "avd":
             do {
-                try EmulatorLauncher().prepareAVD(paths: paths, config: DeviceConfig())
-                print("AVD ready: \(paths.avdConfigURL.path)")
+                let mode = arguments.count > 1
+                    ? (BootMode(rawValue: arguments[1]) ?? .base) : .base
+                try EmulatorLauncher().prepareAVD(mode: mode, paths: paths,
+                                                  config: DeviceConfig())
+                print("AVD ready: \(paths.avdConfigURL(mode.avdName).path)")
+                let display = PhoneProfiles.current
+                print("display: \(display.name) \(display.widthPixels)x\(display.heightPixels) "
+                      + "@\(display.densityDPI) dpi, \(display.aspectLabel), "
+                      + String(format: "%.2f\" (%.1f x %.1f mm)", display.diagonalInches,
+                               display.activeWidthMM, display.activeHeightMM))
             } catch {
                 FileHandle.standardError.write(Data("avd: \(error.localizedDescription)\n".utf8))
                 exit(1)
@@ -164,8 +182,17 @@ struct C17VMSetup {
                 }
             }
             do {
-                let port = try launcher.start(mode: .base, paths: paths, config: DeviceConfig())
-                print("boot: emulator started, VNC 127.0.0.1:\(port), waiting up to \(seconds)s")
+                let bootMode = arguments.contains("gsi") ? BootMode.gsi : BootMode.base
+                if bootMode == .gsi {
+                    let detail = try GSIBoot.prepare(paths: paths) { fraction, message in
+                        print("  \(Int(fraction * 100))% \(message)")
+                        fflush(stdout)
+                    }
+                    print("boot: super image ready (\(detail))")
+                }
+                let port = try launcher.start(mode: bootMode, paths: paths,
+                                              config: DeviceConfig())
+                print("boot: emulator started (console port \(port)), waiting up to \(seconds)s")
                 let deadline = Date().addingTimeInterval(Double(seconds))
                 while Date() < deadline && launcher.isRunning {
                     spinRunLoop(seconds: 1)
@@ -178,6 +205,124 @@ struct C17VMSetup {
                 FileHandle.standardError.write(Data("boot: \(error.localizedDescription)\n".utf8))
                 exit(1)
             }
+
+        case "identify":
+            guard arguments.count > 1 else { usage() }
+            let url = URL(fileURLWithPath: arguments[1])
+            let kind = ArtifactIdentity.kind(of: url)
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            print("\(url.lastPathComponent): \(size) bytes")
+            print("kind: \(kind.rawValue) (\(kind.reason))")
+            if let layout = DiskImage.layout(url) {
+                print("gpt: \(layout.partitionNames.joined(separator: ", "))"
+                      + (DiskImage.hasSuperLayout(url) ? " · liblp super" : ""))
+            }
+            if kind == .zip {
+                let inventory = ArchiveInspector.inspect(url) { print($0) }
+                print("archive: \(inventory.kind.rawValue) (\(inventory.kind.title))")
+                for role in PayloadRole.allCases {
+                    if let entry = inventory.entry(for: role) { print("  \(role.rawValue) → \(entry)") }
+                }
+            }
+
+        case "checklist":
+            let base = ImageSet.baseChecks(paths: paths)
+            let gsi = ImageSet.gsiChecks(paths: paths)
+            let superImage = ImageSet.superChecks(paths: paths)
+            let tools = ImageSet.toolChecks(paths: paths)
+            func line(_ check: ImageSet.Check) {
+                let mark = check.status == .ok ? "OK  " : (check.status == .optional ? "----" : "MISS")
+                print("  [\(mark)] \(check.title.padding(toLength: 30, withPad: " ", startingAt: 0)) \(check.detail)")
+            }
+            print("base images")
+            base.forEach(line)
+            print("gsi")
+            gsi.forEach(line)
+            print("super")
+            superImage.forEach(line)
+            print("tools")
+            tools.forEach(line)
+            print("display: \(PhoneProfiles.current.name) "
+                  + "\(PhoneProfiles.current.widthPixels)x\(PhoneProfiles.current.heightPixels) "
+                  + "@\(PhoneProfiles.current.densityDPI) dpi")
+            for mode in BootMode.allCases {
+                if let reason = ImageSet.blockingReason(for: mode, paths: paths) {
+                    print("\(mode.title): cannot start — \(reason)")
+                } else {
+                    print("\(mode.title): ready to start")
+                }
+            }
+
+        case "import":
+            guard arguments.count > 1 else { usage() }
+            let url = URL(fileURLWithPath: arguments[1])
+            do {
+                let item = try await core.installLocal(url) { progress in
+                    print("    \(Int(progress.fraction * 100))% \(progress.message)")
+                    fflush(stdout)
+                }
+                print("imported \(item.rawValue): \(core.itemState(item).message)")
+                exit(core.isReady(item) ? 0 : 1)
+            } catch {
+                FileHandle.standardError.write(Data("import failed: \(error.localizedDescription)\n".utf8))
+                exit(1)
+            }
+
+        case "super":
+            do {
+                let detail = try GSIBoot.prepare(paths: paths) { fraction, message in
+                    print("  \(Int(fraction * 100))% \(message)")
+                    fflush(stdout)
+                }
+                print("super: \(paths.gsiSuperImageURL.path)")
+                print("super: \(detail)")
+                let size = (try? paths.gsiSuperImageURL.resourceValues(forKeys: [.fileSizeKey])
+                    .fileSize) ?? 0
+                print("super: \(human(Int64(size))) on disk")
+                exit(0)
+            } catch {
+                FileHandle.standardError.write(Data("super failed: \(error.localizedDescription)\n".utf8))
+                exit(1)
+            }
+
+        case "diagnostics":
+            print(Diagnostics.report(paths: paths, mode: .base, state: "cli",
+                                     lastArguments: EmulatorLauncher().launchArguments(
+                                        mode: .base, paths: paths, config: DeviceConfig()),
+                                     adbOnline: ADBClient(paths: paths).isOnline(),
+                                     guestSize: nil, guestDensity: nil))
+
+        case "watch":
+            let seconds = arguments.count > 1 ? (Double(arguments[1]) ?? 6) : 6
+            let watcher = DownloadsWatcher()
+            watcher.start()
+            let deadline = Date().addingTimeInterval(seconds)
+            while Date() < deadline, watcher.candidates.isEmpty {
+                spinRunLoop(seconds: 0.5)
+            }
+            print("watching: " + watcher.watching.joined(separator: ", "))
+            if watcher.candidates.isEmpty {
+                print("no importable files found")
+            }
+            for candidate in watcher.candidates {
+                print("  \(candidate.kind.rawValue)\t\(candidate.size)\t\(candidate.url.path)")
+            }
+
+        case "screen":
+            guard arguments.count > 1 else { usage() }
+            let out = URL(fileURLWithPath: arguments[1])
+            let adb = ADBClient(paths: paths)
+            guard adb.isOnline() else {
+                FileHandle.standardError.write(Data("adb is not online\n".utf8))
+                exit(1)
+            }
+            guard let png = adb.screenshotPNG() else {
+                FileHandle.standardError.write(Data("screencap returned nothing\n".utf8))
+                exit(1)
+            }
+            try png.write(to: out)
+            print("saved \(png.count) bytes to \(out.path)")
+            print("guest size: \(adb.wmSize() ?? "unknown") density: \(adb.wmDensity() ?? "unknown")")
 
         case "hash":
             guard arguments.count > 1 else { usage() }

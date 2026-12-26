@@ -4,6 +4,7 @@ enum SetupItem: String, CaseIterable, Codable, Identifiable {
     case base
     case emulator
     case gsi
+    case platformTools
 
     var id: String { rawValue }
 
@@ -12,14 +13,25 @@ enum SetupItem: String, CaseIterable, Codable, Identifiable {
         case .base: return "Android 17 ARM64 base"
         case .emulator: return "Android Emulator"
         case .gsi: return "ColorOS 17 GSI"
+        case .platformTools: return "ADB platform tools"
         }
     }
 
     var detail: String {
         switch self {
-        case .base: return "Official API 37 system image: kernel, ramdisk, system and vendor."
+        case .base: return "Official API 37 images: kernel, ramdisk, super, vendor and the encryption key."
         case .emulator: return "Google's emulator for Apple Silicon. It is the engine that boots the base."
         case .gsi: return "ColorOS 17 PLG110 system image from AxisGSI."
+        case .platformTools: return "adb, used to read the screen and send touches."
+        }
+    }
+
+    var archiveKind: ArchiveKind {
+        switch self {
+        case .base: return .androidBase
+        case .emulator: return .emulator
+        case .gsi: return .gsi
+        case .platformTools: return .platformTools
         }
     }
 }
@@ -32,9 +44,6 @@ struct SetupArtifact {
     let expandedSize: Int64
     let sha256: String
     let sha1: String?
-    /// Directory inside the archive to lift into the install location.
-    let archiveRoot: String
-    let archiveEntry: String?
     let installPath: (AppPaths) -> URL
 
     var fileName: String { url.lastPathComponent }
@@ -48,8 +57,6 @@ enum SetupCatalog {
         expandedSize: 2_200_000_000,
         sha256: "ffccd67f6e26b1f4911854ba4e8510b2990ab6c71af33f71864d38bf5d80c57e",
         sha1: "f94cb780748169b5944b7c2e5c0693e5077ec8c4",
-        archiveRoot: "arm64-v8a",
-        archiveEntry: nil,
         installPath: { $0.systemImageDir }
     )
 
@@ -60,8 +67,6 @@ enum SetupCatalog {
         expandedSize: 6_851_592_192,
         sha256: "13919439e823d0df07cd644c15bf875d537fe2d2d139d62dbba19f29d1345552",
         sha1: nil,
-        archiveRoot: "",
-        archiveEntry: "system.img",
         installPath: { paths in
             paths.gsiDir.appendingPathComponent(
                 "13919439e823d0df07cd644c15bf875d537fe2d2d139d62dbba19f29d1345552",
@@ -79,8 +84,6 @@ enum SetupCatalog {
             expandedSize: 950_000_000,
             sha256: "382365c32934c77b786143bc5f01b651af57a2a32899982cfc8e8b39b75c0566",
             sha1: "3021ce634bac69d983560e1df57e0dc931d4c275",
-            archiveRoot: "emulator",
-            archiveEntry: nil,
             installPath: { $0.emulatorDir }
         )
         #else
@@ -92,8 +95,6 @@ enum SetupCatalog {
             expandedSize: 1_100_000_000,
             sha256: "",
             sha1: "6bb02458fc58a5ed424beb876c8735aaeaa9a106",
-            archiveRoot: "emulator",
-            archiveEntry: nil,
             installPath: { $0.emulatorDir }
         )
         #endif
@@ -105,14 +106,39 @@ enum SetupCatalog {
             expandedSize: 902_000_000,
             sha256: "8e33adf9ca5e666320ef1e2a9f8cd793f0833b676d7dd58c4f7a45971aa8d1ff",
             sha1: "18ba7cb78633468f25efbe01744c380dd90195e1",
-            archiveRoot: "emulator",
-            archiveEntry: nil,
             installPath: { $0.emulatorDir }
         )
         #endif
     }
 
-    static var all: [SetupArtifact] { [base, emulator, gsi] }
+    /// Pinned to platform-tools r37.0.3. The `platform-tools-latest-*.zip`
+    /// URL changes content, so a pinned hash would break on Google's next
+    /// release.
+    static var platformTools: SetupArtifact {
+        #if os(macOS)
+        return SetupArtifact(
+            item: .platformTools,
+            url: URL(string: "https://dl.google.com/android/repository/platform-tools_r37.0.3-darwin.zip")!,
+            size: 16_597_626,
+            expandedSize: 65_000_000,
+            sha256: "df21339b9371fef9b19264404338dc686f59a88a1dce634b963da344909001d6",
+            sha1: nil,
+            installPath: { $0.platformToolsDir }
+        )
+        #else
+        return SetupArtifact(
+            item: .platformTools,
+            url: URL(string: "https://dl.google.com/android/repository/platform-tools_r37.0.3-linux.zip")!,
+            size: 9_571_024,
+            expandedSize: 45_000_000,
+            sha256: "214548146cadb2ca3508143d8a1d4be4c59de5bb837253e3ede89ed74cf450d1",
+            sha1: nil,
+            installPath: { $0.platformToolsDir }
+        )
+        #endif
+    }
+
+    static var all: [SetupArtifact] { [base, emulator, gsi, platformTools] }
 
     /// Downloads are deleted after a successful install, so the peak is the
     /// largest single archive plus its extracted contents, plus headroom.
@@ -125,20 +151,26 @@ enum SetupCatalog {
         case .base: return base
         case .emulator: return emulator
         case .gsi: return gsi
+        case .platformTools: return platformTools
         }
     }
 
-    /// Files that must exist after extraction.
-    static func requiredFiles(for item: SetupItem, paths: AppPaths) -> [URL] {
+    /// The payloads an archive of this item must contain.
+    static func requirements(for item: SetupItem) -> [ImageSet.Requirement] {
         switch item {
-        case .base:
-            let dir = paths.systemImageDir
-            return ["kernel-ranchu", "ramdisk.img", "system.img", "vendor.img"]
-                .map { dir.appendingPathComponent($0) }
-        case .emulator:
-            return [paths.emulatorBinary]
-        case .gsi:
-            return [gsi.installPath(paths).appendingPathComponent("system.img")]
+        case .base: return ImageSet.baseRequirements
+        case .gsi: return ImageSet.gsiRequirements
+        case .emulator: return [ImageSet.toolRequirements[0]]
+        case .platformTools: return [ImageSet.toolRequirements[1]]
+        }
+    }
+
+    static func isInstalled(_ item: SetupItem, paths: AppPaths) -> Bool {
+        switch item {
+        case .base: return ImageSet.baseChecks(paths: paths).allSatisfy { $0.status == .ok }
+        case .gsi: return ImageSet.gsiChecks(paths: paths).allSatisfy { $0.status == .ok }
+        case .emulator: return FileManager.default.isExecutableFile(atPath: paths.emulatorBinary.path)
+        case .platformTools: return FileManager.default.isExecutableFile(atPath: paths.adbBinary.path)
         }
     }
 }

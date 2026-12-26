@@ -38,22 +38,49 @@ struct AppPaths {
     var emulatorLogURL: URL { logsDir.appendingPathComponent("emulator.log") }
     var userDataURL: URL { disksDir.appendingPathComponent("userdata.img") }
     var systemOverlayURL: URL { disksDir.appendingPathComponent("system-rw.qcow2") }
-    var avdDir: URL { avdHome.appendingPathComponent("C17VM.avd", isDirectory: true) }
-    var avdIniURL: URL { avdHome.appendingPathComponent("C17VM.ini") }
-    var avdConfigURL: URL { avdDir.appendingPathComponent("config.ini") }
+    var avdDir: URL { self.avdDir("C17VM") }
+    var avdIniURL: URL { self.avdIniURL("C17VM") }
+    var avdConfigURL: URL { self.avdConfigURL("C17VM") }
+
+    func avdDir(_ name: String) -> URL {
+        avdHome.appendingPathComponent("\(name).avd", isDirectory: true)
+    }
+    func avdIniURL(_ name: String) -> URL {
+        avdHome.appendingPathComponent("\(name).ini")
+    }
+    func avdConfigURL(_ name: String) -> URL {
+        avdDir(name).appendingPathComponent("config.ini")
+    }
 
     /// The directory the emulator treats as ANDROID_SDK_ROOT.
     var sdkRoot: URL { root }
     var systemImageDir: URL {
         baseDir.appendingPathComponent("android-37.0/default/arm64-v8a", isDirectory: true)
     }
+    /// The GSI AVD's system image directory: the base kernel, ramdisk, vendor
+    /// and key, plus the super image built from the ColorOS GSI.
+    var gsiSystemImageDir: URL {
+        baseDir.appendingPathComponent("android-37.0/c17gsi/arm64-v8a", isDirectory: true)
+    }
+    var superManifestURL: URL { gsiDir.appendingPathComponent("super.json") }
     var emulatorBinary: URL { emulatorDir.appendingPathComponent("emulator") }
+    var adbBinary: URL { platformToolsDir.appendingPathComponent("adb") }
+
+    /// The ColorOS GSI as shipped (raw ext4) and the super image built from it.
+    var gsiSystemImageURL: URL {
+        SetupCatalog.gsi.installPath(self).appendingPathComponent("system.img")
+    }
+    var gsiSuperImageURL: URL { gsiDir.appendingPathComponent("super.img") }
+    var gsiSuperAVDSystemURL: URL { disksDir.appendingPathComponent("super-system.img") }
+    var screenshotsDir: URL { root.appendingPathComponent("screenshots", isDirectory: true) }
+    var diagnosticsURL: URL { logsDir.appendingPathComponent("diagnostics.txt") }
+    var canonicalArchiveURL: URL { downloadsDir.appendingPathComponent("c17vm-download.zip") }
 
     func ensure() throws {
         let fm = FileManager.default
         for dir in [root, downloadsDir, baseDir, emulatorDir, platformToolsDir,
                     avdHome, androidHome, gsiDir, disksDir, logsDir, shareDir, toolsDir,
-                    systemImageDir] {
+                    screenshotsDir, systemImageDir] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
     }
