@@ -133,6 +133,15 @@ enum SuperImageBuilder {
         guard let layout = DiskImage.layout(url) else {
             throw SuperImageError.verification("no GPT")
         }
+        guard let head = try? FileHandle(forReadingFrom: url),
+              let mbr = try? head.read(upToCount: 512) else {
+            throw SuperImageError.verification("cannot read the partition table")
+        }
+        try? head.close()
+        guard mbr.count == 512, mbr[mbr.startIndex + 450] == 0xEE else {
+            throw SuperImageError.verification(
+                "the protective MBR does not mark the disk as GPT")
+        }
         guard let superPartition = layout.superPartition else {
             throw SuperImageError.verification("no super partition in the GPT")
         }
@@ -280,9 +289,11 @@ enum SuperImageBuilder {
 
     static func makeGPT(totalSectors: Int64, vbmetaSectors: Int64, superSectors: Int64,
                         typeGUID: Data) -> GPT {
+        // A protective MBR, not a DOS one: one entry of type 0xEE covering the
+        // disk. Linux picks the DOS parser when that type is anything else and
+        // then exposes a single partition, so Android never sees `super`.
         var mbr = Data(repeating: 0, count: 512)
-        mbr.replaceSubrange(446..<450, with: [0x00, 0x02, 0xee, 0xff])
-        mbr[450] = 0xff; mbr[451] = 0xff; mbr[452] = 0xff
+        mbr.replaceSubrange(446..<454, with: [0x00, 0x00, 0x02, 0x00, 0xEE, 0xFF, 0xFF, 0xFF])
         put32(&mbr, 454, 1)
         put32(&mbr, 458, UInt32(min(totalSectors - 1, 0xFFFF_FFFF)))
         mbr[510] = 0x55; mbr[511] = 0xaa

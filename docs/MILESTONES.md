@@ -200,6 +200,16 @@ Two bugs came out of that same log:
   guest", although HVF had been disabled successfully and the retry died for a
   different reason. The check read the whole log, including the first attempt's
   `HVF error`. It now reads only the bytes written after the retry began.
+* The GSI panicked 15 s into every boot with `Attempted to kill init!
+  exitcode=0x00007f00`, right after `partition(s) not found after polling
+  timeout: super`. The serial console also showed the kernel exposing one
+  partition on the system disk (`vdd: vdd1`) where the plain base shows two
+  (`vdd: vdd1 vdd2`). The GPT itself was valid, but the protective MBR entry in
+  the built super image had type `0xFF` instead of `0xEE`, so Linux parsed the
+  disk as a DOS table and never read the GPT — `super` never existed. Fixed in
+  `SuperImageBuilder.makeGPT`, and `verify` now refuses an image whose MBR entry
+  is not type `0xEE`. Verified here: the rebuilt image reports `PTTYPE="gpt"`
+  from `blkid` where it reported `PTTYPE="dos"` before.
 * The boot printed 205 lines and then nothing, and the step was killed at its
   time limit with the app still inside `start()`. `settle()` detached both pipe
   readers and called `readToEnd()` on a live pipe eight seconds in, which both
