@@ -200,6 +200,11 @@ Two bugs came out of that same log:
   guest", although HVF had been disabled successfully and the retry died for a
   different reason. The check read the whole log, including the first attempt's
   `HVF error`. It now reads only the bytes written after the retry began.
+* `identify` said "not a C17VM component" for a perfectly good base archive
+  when `/usr/bin/unzip` was absent, because peeking inside the ZIP uses
+  `unzip -p` and a nil peek makes every member unrecognised. It now reports
+  "/usr/bin/unzip is missing…" instead. Found by trying the Linux build on a
+  host without unzip.
 * The console arrived chopped (`init: init first stage s` + `tarted!` on the next
   line) because each pipe chunk was split on newlines with no carry-over. Lines
   are now buffered per pipe, which is also what makes marker detection work.
@@ -211,13 +216,19 @@ qemu-system-aarch64-headless: Could not open
   …/avd/../avd/C17VM-GSI.avd/userdata-qemu.img: No such file or directory
 ```
 
-The GSI system image directory was seeded with `kernel-ranchu`, `ramdisk.img`,
-`vendor.img` and `encryptionkey.img` but not `userdata.img`, which is the file
-the emulator copies to create `userdata-qemu.img`. `GSIBoot.linkedFiles` now
-includes it, and the GSI checklist has a "Shared boot files for the GSI" row so
-a missing file is reported before a launch instead of by QEMU. Verified here:
-with the file removed the checklist says "Missing from the GSI folder:
-userdata.img" and blocks the boot; with it present the row is `OK`.
+The GSI image directory was seeded with only four files. Reading the base
+archive's central directory shows Google ships **no `userdata.img`**: the base
+has a `data/` tree whose `empty_data_disk` is what the emulator turns into
+`userdata-qemu.img`. The GSI folder had no `data` tree, so the file was never
+created and QEMU opened a path that did not exist.
+
+`GSIBoot` now links every base sysdir entry (except `system.img`) into the GSI
+folder, symlinking directories, so `data/`, `build.prop`, `local.prop` and the
+rest are there. The GSI checklist has a "Shared boot files for the GSI" row, and
+the copy is verified here: after `prepare base`, `prepare gsi` and `super` in a
+clean home the GSI folder holds the kernel, ramdisk, vendor, key, a `data`
+symlink and the 6.86 GB super image; `checklist gsi` is all `OK` and a second
+`super` returns in 0.02 s without rebuilding.
 
 The screen path has its own problem, recorded here because it affects
 milestone 4:

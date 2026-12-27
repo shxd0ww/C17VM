@@ -246,10 +246,15 @@ struct C17VMSetup {
                       + (DiskImage.hasSuperLayout(url) ? " · liblp super" : ""))
             }
             if kind == .zip {
-                let inventory = ArchiveInspector.inspect(url) { print($0) }
-                print("archive: \(inventory.kind.rawValue) (\(inventory.kind.title))")
-                for role in PayloadRole.allCases {
-                    if let entry = inventory.entry(for: role) { print("  \(role.rawValue) → \(entry)") }
+                do {
+                    let inventory = try ArchiveInspector.inspect(url) { print($0) }
+                    print("archive: \(inventory.kind.rawValue) (\(inventory.kind.title))")
+                    for role in PayloadRole.allCases where inventory.entry(for: role) != nil {
+                        print("  \(role.rawValue) → \(inventory.entry(for: role)!)")
+                    }
+                } catch {
+                    print("archive: cannot read the contents: \(error.localizedDescription)")
+                    exit(1)
                 }
             }
 

@@ -12,10 +12,12 @@ struct SuperManifest: Codable {
 /// a copy of the base's kernel, ramdisk, vendor and key, plus a `system.img`
 /// that is a super partition containing the GSI byte for byte.
 enum GSIBoot {
-    // userdata.img is what the emulator copies to userdata-qemu.img on first
-    // boot; without it QEMU stops with "Could not open …/userdata-qemu.img".
+    /// Files the GSI image directory must have. Google's arm64-v8a base ships
+    /// `data/empty_data_disk`, not `userdata.img`; the emulator builds
+    /// `userdata-qemu.img` from the `data` tree, and without it QEMU stops with
+    /// "Could not open …/userdata-qemu.img".
     static let linkedFiles = ["kernel-ranchu", "ramdisk.img", "vendor.img",
-                              "encryptionkey.img", "userdata.img"]
+                              "encryptionkey.img", "data"]
     static let copiedFiles = ["build.prop", "kernel_cmdline.txt", "advancedFeatures.ini",
                               "VerifiedBootParams.textproto"]
 
@@ -82,6 +84,14 @@ enum GSIBoot {
             }
             try link(source, paths.gsiSystemImageDir.appendingPathComponent(name))
         }
+        // Anything else in the base sysdir (local.prop, source.properties, the
+        // data tree) is linked too, so the GSI directory looks like a base.
+        let skip = Set(["system.img"] + copiedFiles)
+        let entries = (try? fm.contentsOfDirectory(at: paths.systemImageDir,
+                                                   includingPropertiesForKeys: nil)) ?? []
+        for entry in entries where !skip.contains(entry.lastPathComponent) {
+            try link(entry, paths.gsiSystemImageDir.appendingPathComponent(entry.lastPathComponent))
+        }
         for name in copiedFiles {
             let source = paths.systemImageDir.appendingPathComponent(name)
             let destination = paths.gsiSystemImageDir.appendingPathComponent(name)
@@ -105,6 +115,12 @@ enum GSIBoot {
     /// symlink is the fallback when the two paths are on different volumes.
     static func link(_ source: URL, _ destination: URL) throws {
         let fm = FileManager.default
+        var isDirectory: ObjCBool = false
+        if fm.fileExists(atPath: source.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            if fm.fileExists(atPath: destination.path) { return }
+            try? fm.createSymbolicLink(at: destination, withDestinationURL: source)
+            return
+        }
         if fm.fileExists(atPath: destination.path) {
             let same = (try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize)
                 == (try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize)

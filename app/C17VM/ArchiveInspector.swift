@@ -47,7 +47,11 @@ enum ArchiveInspector {
         "txt", "ini", "xml", "textproto", "prop", "json", "md", "cfg", "conf", "so", "dylib",
     ]
 
-    static func inspect(_ archive: URL, log: ((String) -> Void)? = nil) -> ArchiveInventory {
+    static func inspect(_ archive: URL,
+                        log: ((String) -> Void)? = nil) throws -> ArchiveInventory {
+        if ZipPeek.toolMissing {
+            throw SetupError.toolMissing(SetupCore.unzipPath)
+        }
         guard let info = try? ZipInfo.read(archive) else {
             return ArchiveInventory(kind: .unknown, members: [])
         }
@@ -79,7 +83,8 @@ enum ArchiveInspector {
             log?("  \(role.rawValue)\t\(entry.uncompressedSize)\t\(entry.name) [\(kind.rawValue)]")
         }
 
-        return ArchiveInventory(kind: archiveKind(members: members, entries: entries), members: members)
+        return ArchiveInventory(kind: archiveKind(members: members, entries: entries),
+                                members: members)
     }
 
     /// Cheap name hints; the magic check still decides.

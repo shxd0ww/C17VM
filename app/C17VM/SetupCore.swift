@@ -236,7 +236,7 @@ final class SetupCore {
         let kind = ArtifactIdentity.kind(of: url)
         trace("kind=\(kind.rawValue)")
         if kind == .zip || url.pathExtension.lowercased() == "zip" {
-            let inventory = ArchiveInspector.inspect(url)
+            let inventory = try ArchiveInspector.inspect(url)
             trace("inventory=\(inventory.kind.rawValue) members=\(inventory.members.count)")
             guard let item = Self.item(for: inventory.kind) else {
                 throw SetupError.unrecognisedArchive(name)
@@ -367,7 +367,7 @@ final class SetupCore {
         progress(SetupProgress(stage: .extracting, fraction: 0,
                                message: "Identifying the contents…", bytesPerSecond: 0))
 
-        let inventory = ArchiveInspector.inspect(archive) { line in
+        let inventory = try ArchiveInspector.inspect(archive) { line in
             self.appendNote(item, line)
         }
         guard inventory.kind != .unknown else {

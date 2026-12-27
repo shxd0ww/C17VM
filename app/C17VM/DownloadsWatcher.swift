@@ -97,7 +97,7 @@ final class DownloadsWatcher {
 
     private func identify(_ url: URL) -> ArchiveKind? {
         if url.pathExtension.lowercased() == "zip" {
-            return ArchiveInspector.inspect(url).kind
+            return try? ArchiveInspector.inspect(url).kind
         }
         let kind = ArtifactIdentity.kind(of: url)
         if kind == .rawExt4 { return .gsi }

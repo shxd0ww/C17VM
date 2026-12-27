@@ -150,6 +150,12 @@ enum ArtifactIdentity {
 /// Peeking inside a ZIP without unpacking it. Uses `unzip -p`, which streams a
 /// single member to stdout, and stops reading as soon as enough bytes arrived.
 enum ZipPeek {
+    /// True when the peek tool is missing, which makes every member look
+    /// unrecognised and turns a real archive into "not a C17VM component".
+    static var toolMissing: Bool {
+        !FileManager.default.isExecutableFile(atPath: SetupCore.unzipPath)
+    }
+
     /// Reads at most `count` bytes of one ZIP member. The parent closes its own
     /// copy of the pipe's write end, otherwise the read blocks forever waiting
     /// for an EOF that never comes once the member is smaller than `count`.

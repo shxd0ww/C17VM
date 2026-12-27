@@ -152,7 +152,7 @@ enum ImageSet {
             !fm.fileExists(atPath: paths.gsiSystemImageDir.appendingPathComponent($0).path)
         }
         let detail = missing.isEmpty
-            ? "Kernel, ramdisk, vendor, encryption key and userdata are in place."
+            ? "Kernel, ramdisk, vendor, key and the data tree are in place."
             : "Missing from the GSI folder: \(missing.joined(separator: ", "))."
         return Check(role: .gsiSystem, title: "Shared boot files for the GSI",
                      path: paths.gsiSystemImageDir,
