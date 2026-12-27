@@ -167,8 +167,8 @@ enum SetupCatalog {
 
     static func isInstalled(_ item: SetupItem, paths: AppPaths) -> Bool {
         switch item {
-        case .base: return ImageSet.baseChecks(paths: paths).allSatisfy { $0.status == .ok }
-        case .gsi: return ImageSet.gsiChecks(paths: paths).allSatisfy { $0.status == .ok }
+        case .base: return !ImageSet.baseChecks(paths: paths).contains(where: \.isFailure)
+        case .gsi: return !ImageSet.gsiChecks(paths: paths).contains(where: \.isFailure)
         case .emulator: return FileManager.default.isExecutableFile(atPath: paths.emulatorBinary.path)
         case .platformTools: return FileManager.default.isExecutableFile(atPath: paths.adbBinary.path)
         }

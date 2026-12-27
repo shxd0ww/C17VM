@@ -493,7 +493,9 @@ final class SetupCore {
                 item == .emulator ? check.role == .emulator : check.role == .adb
             }
         }
-        let failures = checks.filter { $0.status != .ok }
+        // Optional rows (the super image, the shared boot files before the
+        // first GSI boot) are not install failures.
+        let failures = checks.filter(\.isFailure)
         guard failures.isEmpty else {
             let lines = failures.map { "\($0.title): \($0.detail)" }
             throw SetupError.invalidPayload(lines.joined(separator: "\n"))

@@ -27,6 +27,7 @@ struct C17VMSetup {
           super               build the ColorOS super image and verify it
           diagnostics         print the report behind Copy Diagnostics
           watch [seconds]     list base/GSI files found in Downloads
+          validate <item>    run the install checks for one item
           kill-orphans [gsi]  stop emulator children left behind
           launch-args [gsi] [--software]
                               print the emulator command line and environment
@@ -333,6 +334,16 @@ struct C17VMSetup {
             }
             for candidate in watcher.candidates {
                 print("  \(candidate.kind.rawValue)\t\(candidate.size)\t\(candidate.url.path)")
+            }
+
+        case "validate":
+            guard arguments.count > 1, let item = item(named: arguments[1]) else { usage() }
+            do {
+                try core.validateInstalled(item)
+                print("validate: \(item.rawValue) passes")
+            } catch {
+                print("validate: \(item.rawValue) fails: \(error.localizedDescription)")
+                exit(1)
             }
 
         case "kill-orphans":

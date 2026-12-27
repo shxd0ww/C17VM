@@ -12,12 +12,21 @@ and `tools/c17vm-setup/`; both compile from the same sources.
 ./scripts/build-cli.sh    # dist/c17vm-setup, also builds on Linux
 ```
 
-On Linux the Swift runtime libraries are not on the default loader path:
+On Linux the Swift runtime libraries are not on the default loader path, and the
+toolchain is not installed in the sandbox image. It lives outside the repo and
+`/tmp` is wiped between sessions, so reinstall it first:
 
 ```bash
-export LD_LIBRARY_PATH=/path/to/swift/usr/lib/swift/linux:/path/to/ncurses/lib
-./dist/c17vm-setup prepare all
+cd /tmp && curl -sL -o swift.tar.gz \
+  https://download.swift.org/swift-6.2-release/ubuntu2404/swift-6.2-RELEASE/swift-6.2-RELEASE-ubuntu24.04.tar.gz \
+  && tar xzf swift.tar.gz && mv swift-6.2-RELEASE-ubuntu24.04 swift
+export PATH=/tmp/swift/usr/bin:$PATH
+export LD_LIBRARY_PATH=/workspace/libs/usr/lib/x86_64-linux-gnu:/tmp/swift/usr/lib/swift/linux
+./scripts/build-cli.sh
 ```
+
+It is the ubuntu24.04 build on a Debian 13 host; the ncurses libraries it wants
+come from `/workspace/libs`.
 
 `C17VM_HOME` overrides the storage root (default
 `~/Library/Application Support/C17VM`), `C17VM_UNZIP` overrides `/usr/bin/unzip`.

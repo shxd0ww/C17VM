@@ -74,7 +74,7 @@ final class VMController: ObservableObject {
         setup.refresh()
         checks = ImageSet.allChecks(paths: paths)
         baseReady = ImageSet.blockingReason(for: .base, paths: paths) == nil
-        gsiReady = ImageSet.gsiChecks(paths: paths).allSatisfy { $0.status == .ok }
+        gsiReady = !ImageSet.gsiChecks(paths: paths).contains(where: \.isFailure)
         superReady = ImageSet.superChecks(paths: paths).allSatisfy { $0.status == .ok }
         if let imported = try? installer.loadImportedImage(at: paths) {
             lastImportedName = imported.sourceName
