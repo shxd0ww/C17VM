@@ -84,7 +84,8 @@ final class EmulatorLauncher {
     private var errPipe: Pipe?
     private var logHandle: FileHandle?
     private var emulatorLogURL: URL?
-    private var lineBuffers: [ObjectIdentifier: String] = [:]
+    private var pendingBytes: [ObjectIdentifier: Data] = [:]
+    private let logLock = NSLock()
     private(set) var avdName = "C17VM"
     private(set) var lastArguments: [String] = []
     private(set) var usedSoftwareEmulation = false
@@ -350,24 +351,13 @@ final class EmulatorLauncher {
         let header = "=== emulator \(args.joined(separator: " "))\n"
         logHandle?.write(Data(header.utf8))
 
-        // A chunk does not end on a line boundary, so partial lines are kept
-        // per pipe and only whole lines are reported. Without this the kernel
-        // console arrived chopped ("init: init first stage s") and marker
-        // detection missed it.
         func pump(_ pipe: Pipe) {
             let key = ObjectIdentifier(pipe)
             pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
                 let data = handle.availableData
                 guard !data.isEmpty, let self else { return }
                 self.logHandle?.write(data)
-                guard let text = String(data: data, encoding: .utf8) else { return }
-                var buffer = self.lineBuffers[key] ?? ""
-                buffer += text
-                let parts = buffer.split(separator: "\n", omittingEmptySubsequences: false)
-                self.lineBuffers[key] = parts.last.map(String.init) ?? ""
-                for line in parts.dropLast() {
-                    self.onLog?(String(line))
-                }
+                self.consume(data, from: key)
             }
         }
         pump(outPipe)
@@ -397,6 +387,7 @@ final class EmulatorLauncher {
             kill(process.processIdentifier, SIGKILL)
         }
         killOrphans()
+        drainIfExited()
         outPipe?.fileHandleForReading.readabilityHandler = nil
         errPipe?.fileHandleForReading.readabilityHandler = nil
         try? logHandle?.close()
@@ -459,18 +450,74 @@ final class EmulatorLauncher {
         while Date() < deadline && (process?.isRunning ?? false) {
             _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.1))
         }
-        drainPipes()
+        drainIfExited()
         _ = RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.2))
     }
 
-    private func drainPipes() {
+    /// Splits the emulator's output into lines. A read does not end on a line
+    /// boundary, and under software emulation the kernel console arrives in
+    /// tiny fragments, so bytes are held per pipe until a newline shows up.
+    /// Decoding per line also keeps a split multi-byte character from
+    /// swallowing the lines around it.
+    private func consume(_ data: Data, from key: ObjectIdentifier) {
+        logLock.lock()
+        defer { logLock.unlock() }
+        var pending = pendingBytes[key] ?? Data()
+        pending.append(data)
+        var lineStart = pending.startIndex
+        var cursor = pending.startIndex
+        while cursor < pending.endIndex {
+            let byte = pending[cursor]
+            var next = pending.index(after: cursor)
+            if byte == 0x0A || byte == 0x0D {
+                // The kernel console ends lines with CR, QEMU with LF, so both
+                // terminate a line; a CRLF pair counts once.
+                if byte == 0x0D, next < pending.endIndex, pending[next] == 0x0A {
+                    next = pending.index(after: next)
+                }
+                report(pending[lineStart..<cursor])
+                lineStart = next
+            }
+            cursor = next
+        }
+        pending = Data(pending[lineStart...])
+        // A stream without terminators must still show up in the log.
+        if pending.count > 8192 {
+            report(pending[...])
+            pending = Data()
+        }
+        pendingBytes[key] = pending
+    }
+
+    private func report(_ bytes: Data.SubSequence) {
+        let line = String(decoding: bytes, as: UTF8.self)
+        guard !line.isEmpty else { return }
+        onLog?(line)
+    }
+
+    private func flushPendingLines() {
+        logLock.lock()
+        defer { logLock.unlock() }
+        for (key, pending) in pendingBytes where !pending.isEmpty {
+            onLog?(String(decoding: pending, as: UTF8.self))
+            pendingBytes[key] = Data()
+        }
+    }
+
+    /// Empties a pipe only once its process is gone. Reading a live pipe blocks
+    /// until the emulator exits, and detaching the reader silences the console,
+    /// which is how a boot could look like it printed nothing at all.
+    private func drainIfExited() {
+        guard !(process?.isRunning ?? false) else { return }
         for pipe in [outPipe, errPipe] {
-            guard let handle = pipe?.fileHandleForReading else { continue }
+            guard let pipe, let handle = Optional(pipe.fileHandleForReading) else { continue }
             handle.readabilityHandler = nil
-            if let data = try? handle.readToEnd(), !data.isEmpty {
-                logHandle?.write(data)
+            if let rest = try? handle.readToEnd(), !rest.isEmpty {
+                logHandle?.write(rest)
+                consume(rest, from: ObjectIdentifier(pipe))
             }
         }
+        flushPendingLines()
     }
 
     private func wireExit() {

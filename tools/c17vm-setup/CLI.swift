@@ -198,18 +198,18 @@ struct C17VMSetup {
                     }
                     print("boot: super image ready (\(detail))")
                 }
-                let port = try launcher.start(mode: bootMode, paths: paths,
-                                              config: DeviceConfig())
-                print("boot: emulator started (console port \(port)), waiting up to \(seconds)s")
-                fflush(stdout)
-                // The wait and the shutdown are both bounded; the watchdog only
-                // fires if something below blocks, and says so in the log.
+                // Armed before the start: a start that blocks must not hang a
+                // caller that gave this command a time limit.
                 let started = Date()
                 DispatchQueue.global().asyncAfter(deadline: .now() + Double(seconds) + 90) {
                     print("boot: watchdog fired after \(seconds + 90)s; exiting")
                     fflush(stdout)
                     exit(2)
                 }
+                let port = try launcher.start(mode: bootMode, paths: paths,
+                                              config: DeviceConfig())
+                print("boot: emulator started (console port \(port)), waiting up to \(seconds)s")
+                fflush(stdout)
                 let deadline = started.addingTimeInterval(Double(seconds))
                 var nextReport = started.addingTimeInterval(30)
                 while Date() < deadline && launcher.isRunning {

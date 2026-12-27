@@ -200,6 +200,15 @@ Two bugs came out of that same log:
   guest", although HVF had been disabled successfully and the retry died for a
   different reason. The check read the whole log, including the first attempt's
   `HVF error`. It now reads only the bytes written after the retry began.
+* The boot printed 205 lines and then nothing, and the step was killed at its
+  time limit with the app still inside `start()`. `settle()` detached both pipe
+  readers and called `readToEnd()` on a live pipe eight seconds in, which both
+  silences the console and blocks until the emulator exits. Readers are now kept
+  for the process's life and a pipe is only emptied once it is gone. Splitting
+  also moved to bytes: the kernel console ends lines with CR, not LF, so waiting
+  for LF reported nothing. `scripts/test-console.sh` drives the CLI with a fake
+  emulator that writes fragments the same way and asserts whole lines and the
+  `init first stage` marker arrive.
 * `identify` said "not a C17VM component" for a perfectly good base archive
   when `/usr/bin/unzip` was absent, because peeking inside the ZIP uses
   `unzip -p` and a nil peek makes every member unrecognised. It now reports
