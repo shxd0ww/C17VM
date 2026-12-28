@@ -280,7 +280,7 @@ jobs:
           "$APP" launch-args base | tee "$RUNNER_TEMP/args-hardware.txt"
           "$APP" launch-args base --software | tee "$RUNNER_TEMP/args-software.txt"
           grep -q "avd C17VM" "$RUNNER_TEMP/args-hardware.txt"
-          grep -q -- "-gpu swiftshader_indirect" "$RUNNER_TEMP/args-hardware.txt"
+          grep -q -- "-gpu host" "$RUNNER_TEMP/args-hardware.txt"
           grep -q -- "-logcat-output" "$RUNNER_TEMP/args-hardware.txt"
           if grep -q -- "-accel" "$RUNNER_TEMP/args-hardware.txt"; then
             echo "hardware mode must not force an accelerator" >&2
