@@ -310,8 +310,9 @@ jobs:
               echo "still running after ${limit}s; killing pid $pid"
               kill -9 "$pid" 2>/dev/null || true
             fi
-            wait "$pid" 2>/dev/null
-            echo "exit: $?"
+            local rc=0
+            wait "$pid" 2>/dev/null || rc=$?
+            echo "exit: $rc"
           }
           run_bounded 2100 "$RUNNER_TEMP/boot-base.log" "$APP" capture "$RUNNER_TEMP/screen-base.png" 1500
           grep -E "^(capture|init):|init first stage|zygote|surfaceflinger|boot_completed|noHypervisor|HVF|HV_UNSUPPORTED" \
@@ -343,8 +344,9 @@ jobs:
               echo "still running after ${limit}s; killing pid $pid"
               kill -9 "$pid" 2>/dev/null || true
             fi
-            wait "$pid" 2>/dev/null
-            echo "exit: $?"
+            local rc=0
+            wait "$pid" 2>/dev/null || rc=$?
+            echo "exit: $rc"
           }
           run_bounded 2700 "$RUNNER_TEMP/boot-gsi.log" "$APP" capture "$RUNNER_TEMP/screen-gsi.png" 2100 gsi
           grep -E "^(capture|init):|init first stage|zygote|surfaceflinger|boot_completed|noHypervisor|HVF|HV_UNSUPPORTED|panic" \
