@@ -13,202 +13,31 @@ concurrency:
 permissions:
   contents: write
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  # The GSI is 3.4 GB compressed and 6.85 GB extracted. A Linux runner has the
-  # disk headroom, and the setup engine is platform independent, so install,
-  # identification and super-image paths are verified here on every push.
-  gsi-setup:
-    runs-on: ubuntu-latest
-    container: swift:6.2
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install tools
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends unzip ca-certificates python3
-
-      - name: Build setup CLI
-        run: ./scripts/build-cli.sh
-
-      - name: Console lines survive fragmentation
-        run: ./scripts/test-console.sh
-
-      - name: A missing hypervisor is retried in software
-        run: ./scripts/test-hvf-fallback.sh
-
-      - name: A guest screenshot is saved
-        run: ./scripts/test-capture.sh
-
-      - name: Download, verify and install the ColorOS GSI
-        run: |
-          set -euo pipefail
-          export C17VM_HOME=/tmp/c17vm-home
-          export C17VM_KEEP_ARCHIVE=1
-          ./dist/c17vm-setup prepare gsi
-          ./dist/c17vm-setup verify gsi
-          gsi_image="$C17VM_HOME/gsi/13919439e823d0df07cd644c15bf875d537fe2d2d139d62dbba19f29d1345552/system.img"
-          test -f "$gsi_image"
-          # ext4 superblock magic at offset 1080
-          test "$(od -An -tx1 -j 1080 -N 2 "$gsi_image" | tr -d ' \n')" = "53ef"
-          ./dist/c17vm-setup checklist
-          # Keep a copy with a meaningless name for the identification step.
-          cp "$C17VM_HOME/downloads/gsi.zip" /tmp/renamed-gsi.zip
-
-      - name: Download and install the API 37 base
-        run: |
-          set -euo pipefail
-          export C17VM_HOME=/tmp/c17vm-home
-          export C17VM_KEEP_ARCHIVE=1
-          ./dist/c17vm-setup prepare base
-          ./dist/c17vm-setup verify base
-          base="$C17VM_HOME/system-images/android-37.0/default/arm64-v8a"
-          for name in system.img vendor.img kernel-ranchu ramdisk.img encryptionkey.img; do
-            test -f "$base/$name"
-          done
-          ./dist/c17vm-setup checklist | tee /tmp/checklist.log
-          grep -q "base images" /tmp/checklist.log
-
-      - name: Identify a base archive from its bytes, whatever it is called
-        run: |
-          set -euo pipefail
-          export C17VM_HOME=/tmp/c17vm-home
-          cp "$C17VM_HOME/downloads/base.zip" /tmp/renamed-download-9f3a71.zip
-          ./dist/c17vm-setup identify /tmp/renamed-download-9f3a71.zip | tee /tmp/identify.log
-          grep -q "androidBase" /tmp/identify.log
-          grep -q "metadataKey" /tmp/identify.log
-          grep -q "kernel" /tmp/identify.log
-
-      - name: Import the base archive into a clean home (backup path)
-        run: |
-          set -euo pipefail
-          export C17VM_HOME=/tmp/c17vm-import
-          ./dist/c17vm-setup import /tmp/renamed-download-9f3a71.zip
-          base="$C17VM_HOME/system-images/android-37.0/default/arm64-v8a"
-          for name in system.img vendor.img kernel-ranchu ramdisk.img encryptionkey.img; do
-            test -f "$base/$name"
-          done
-          # The user's own file is never deleted.
-          test -f /tmp/renamed-download-9f3a71.zip
-          ./dist/c17vm-setup checklist | tee /tmp/checklist-import.log
-          ./dist/c17vm-setup status || true
-
-      - name: Import the GSI archive and build the super image
-        run: |
-          set -euo pipefail
-          export C17VM_HOME=/tmp/c17vm-import
-          ./dist/c17vm-setup identify /tmp/renamed-gsi.zip
-          ./dist/c17vm-setup import /tmp/renamed-gsi.zip
-          ./dist/c17vm-setup super | tee /tmp/super.log
-          grep -q "system 6851592192 bytes" /tmp/super.log
-          python3 - <<'PY'
-          import hashlib, struct
-          path = "/tmp/c17vm-import/gsi/super.img"
-          f = open(path, "rb")
-          f.seek(512)
-          header = f.read(92)
-          assert header[:8] == b"EFI PART", "no GPT"
-          entries_lba = struct.unpack_from("<Q", header, 72)[0]
-          count = struct.unpack_from("<I", header, 80)[0]
-          f.seek(entries_lba * 512)
-          entries = f.read(count * 128)
-          super_off = None
-          for i in range(count):
-              entry = entries[i * 128:(i + 1) * 128]
-              if entry[:16] == b"\0" * 16:
-                  continue
-              name = entry[56:128].decode("utf-16-le").rstrip("\0")
-              if name == "super":
-                  first, last = struct.unpack_from("<QQ", entry, 32)
-                  super_off = first * 512
-          assert super_off is not None, "no super partition"
-          f.seek(super_off + 4096)
-          geometry = bytearray(f.read(4096))
-          stored = bytes(geometry[8:40])
-          zeroed = bytearray(geometry[:52])
-          zeroed[8:40] = b"\0" * 32
-          assert hashlib.sha256(bytes(zeroed)).digest() == stored, "geometry checksum"
-          f.seek(super_off + 12288)
-          block = bytearray(f.read(128))
-          stored = bytes(block[12:44])
-          zeroed = bytearray(block)
-          zeroed[12:44] = b"\0" * 32
-          assert hashlib.sha256(bytes(zeroed)).digest() == stored, "metadata header checksum"
-          tables_size = struct.unpack_from("<I", block, 44)[0]
-          tables = f.read(tables_size)
-          assert hashlib.sha256(tables).digest() == bytes(block[48:80]), "tables checksum"
-          assert tables[0:36].rstrip(b"\0") == b"system"
-          extent_off = struct.unpack_from("<I", block, 92)[0]
-          sectors, target_type, target_data = struct.unpack_from("<QII", tables, extent_off)
-          assert target_type == 0
-          assert sectors * 512 == 6851592192, sectors
-          f.seek(super_off + target_data * 512)
-          first_mb = f.read(1 << 20)
-          gsi = open("/tmp/c17vm-import/gsi/13919439e823d0df07cd644c15bf875d537fe2d2d139d62dbba19f29d1345552/system.img", "rb")
-          assert gsi.read(1 << 20) == first_mb, "GSI start differs"
-          print("super image structure and GSI bytes verified")
-          PY
-          ./dist/c17vm-setup checklist
-
-      - name: Offer a file dropped into Downloads
-        run: |
-          set -euo pipefail
-          export C17VM_HOME=/tmp/c17vm-watch
-          mkdir -p /tmp/watch-downloads
-          cp /tmp/renamed-download-9f3a71.zip /tmp/watch-downloads/some-download.zip
-          C17VM_DOWNLOADS=/tmp/watch-downloads ./dist/c17vm-setup watch 20 | tee /tmp/watch.log
-          grep -qi "androidBase" /tmp/watch.log
-
-      - name: Reject a corrupted archive
-        run: |
-          set -euo pipefail
-          export C17VM_HOME=/tmp/c17vm-corrupt
-          mkdir -p "$C17VM_HOME/downloads"
-          head -c 1048576 /dev/urandom > "$C17VM_HOME/downloads/gsi.zip"
-          if ./dist/c17vm-setup verify-hash gsi; then
-            echo "corrupt archive was accepted" >&2
-            exit 1
-          fi
-
-      - name: Reject a download that does not fit
-        run: |
-          set -euo pipefail
-          export C17VM_HOME=/dev/shm/c17vm-small
-          if ./dist/c17vm-setup prepare base 2>&1 | tee /tmp/space.log; then
-            echo "preflight did not stop the download" >&2
-            exit 1
-          fi
-          grep -q "Not enough free disk space" /tmp/space.log
-
-      - name: Reject a file that is not a C17VM component
-        run: |
-          set -euo pipefail
-          export C17VM_HOME=/tmp/c17vm-junk
-          head -c 4096 /dev/urandom > /tmp/junk.zip
-          if ./dist/c17vm-setup import /tmp/junk.zip; then
-            echo "junk was accepted" >&2
-            exit 1
-          fi
-
-  macos:
+  build:
+    # macos-15 is the arm64 (Apple Silicon) GitHub-hosted image.
     runs-on: macos-15
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
+    timeout-minutes: 180
 
-      - name: Show toolchain and virtualisation support
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
         run: |
           uname -a
           sw_vers
           xcodebuild -version
           swiftc --version
-          sysctl kern.hv_support || true
-          df -g / | tail -1
+          python3 --version
+
+      - name: Install build dependencies
+        run: |
+          brew install ninja meson pkg-config glib pixman
+          python3 -m pip install --user --break-system-packages distlib
+
+      - name: Build patched QEMU
+        run: ./scripts/build-qemu.sh
 
       - name: Build C17VM.app
         run: ./scripts/build-app.sh
@@ -220,76 +49,32 @@ jobs:
         run: |
           set -e
           file dist/C17VM.app/Contents/MacOS/C17VM
-          file dist/C17VM.app/Contents/MacOS/c17vm-setup
+          file dist/C17VM.app/Contents/Resources/qemu-system-aarch64
+          echo "--- bundled frameworks ---"
+          ls -lh dist/C17VM.app/Contents/Frameworks || true
+          echo "--- qemu load commands ---"
+          otool -L dist/C17VM.app/Contents/Resources/qemu-system-aarch64 | head -25
+          echo "--- app entitlements ---"
           codesign -d --entitlements :- dist/C17VM.app
+          echo "--- qemu entitlements ---"
+          codesign -d --entitlements :- dist/C17VM.app/Contents/Resources/qemu-system-aarch64
           codesign --verify --deep --strict --verbose=2 dist/C17VM.app
           hdiutil verify dist/C17VM.dmg
           ls -lh dist/C17VM.dmg
 
-      - name: Install from the DMG into a clean folder
+      - name: Smoke-test the bundled QEMU
         run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/Applications" "$RUNNER_TEMP/dmg"
-          hdiutil attach dist/C17VM.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg"
-          cp -R "$RUNNER_TEMP/dmg/C17VM.app" "$RUNNER_TEMP/Applications/"
-          hdiutil detach "$RUNNER_TEMP/dmg"
-          test -x "$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/C17VM"
-          test -x "$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          # The app must not depend on the build tree or Homebrew.
-          otool -L "$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/C17VM" | head -20
-
-      - name: Set up from the installed app
-        run: |
-          set -euo pipefail
-          export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
-          APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          "$APP" paths
-          # One call for every item, which is what the Set Up C17VM button does.
-          "$APP" prepare all
-          "$APP" verify base
-          "$APP" verify emulator
-          "$APP" verify gsi
-          "$APP" checklist | tee "$RUNNER_TEMP/checklist.log"
-          test -x "$C17VM_HOME/emulator/emulator"
-          test -x "$C17VM_HOME/platform-tools/adb"
-          test -f "$C17VM_HOME/system-images/android-37.0/default/arm64-v8a/system.img"
-          "$APP" avd base
-          "$APP" avd gsi
-          test -f "$C17VM_HOME/avd/C17VM.avd/config.ini"
-          test -f "$C17VM_HOME/avd/C17VM-GSI.avd/config.ini"
-          grep -q "hw.lcd.width=1256" "$C17VM_HOME/avd/C17VM.avd/config.ini"
-          grep -q "hw.lcd.height=2760" "$C17VM_HOME/avd/C17VM.avd/config.ini"
-          grep -q "hw.lcd.density=445" "$C17VM_HOME/avd/C17VM.avd/config.ini"
-
-      - name: Download the ColorOS GSI and build the super image
-        run: |
-          set -euo pipefail
-          export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
-          APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          "$APP" prepare gsi
-          "$APP" verify gsi
-          "$APP" super | tee "$RUNNER_TEMP/super.log"
-          grep -q "system 6851592192 bytes" "$RUNNER_TEMP/super.log"
-          "$APP" checklist | tee "$RUNNER_TEMP/checklist-full.log"
-
-      - name: Check the emulator command line for both accelerations
-        run: |
-          set -euo pipefail
-          export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
-          APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          "$APP" launch-args base | tee "$RUNNER_TEMP/args-hardware.txt"
-          "$APP" launch-args base --software | tee "$RUNNER_TEMP/args-software.txt"
-          grep -q "avd C17VM" "$RUNNER_TEMP/args-hardware.txt"
-          grep -q -- "-gpu swiftshader_indirect" "$RUNNER_TEMP/args-hardware.txt"
-          grep -q -- "-logcat-output" "$RUNNER_TEMP/args-hardware.txt"
-          if grep -q -- "-accel" "$RUNNER_TEMP/args-hardware.txt"; then
-            echo "hardware mode must not force an accelerator" >&2
-            exit 1
-          fi
-          grep -q -- "-accel off" "$RUNNER_TEMP/args-software.txt"
-          grep -q -- "-feature -HVF" "$RUNNER_TEMP/args-software.txt"
-          grep -q -- "-qemu -accel tcg" "$RUNNER_TEMP/args-software.txt"
-          grep -q "ANDROID_I_WANT_MY_TCG=yes" "$RUNNER_TEMP/args-software.txt"
+          set -e
+          QEMU=dist/C17VM.app/Contents/Resources/qemu-system-aarch64
+          "$QEMU" --version
+          "$QEMU" -M virt -m 256 -device virtio-gpu-pci \
+            -L dist/C17VM.app/Contents/Resources/qemu-data \
+            -display none -vnc 127.0.0.1:5 -monitor none &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 3
+          python3 tools/test-rfb.py --port 5905
+          kill "$pid"
 
       - name: Upload C17VM.dmg
         uses: actions/upload-artifact@v4
@@ -299,115 +84,11 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Boot the plain Android 17 base (may fail; logs are kept)
-        continue-on-error: true
-        run: |
-          set -uo pipefail
-          export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
-          APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          # macOS runners have no GNU timeout, and piping to tee would wait for
-          # EOF if an emulator child survived. Background the app, poll it, kill.
-          run_bounded() {
-            local limit=$1 log=$2; shift 2
-            "$@" > "$log" 2>&1 &
-            local pid=$! waited=0
-            while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt "$limit" ]; do
-              sleep 5; waited=$((waited + 5))
-            done
-            if kill -0 "$pid" 2>/dev/null; then
-              echo "still running after ${limit}s; killing pid $pid"
-              kill -9 "$pid" 2>/dev/null || true
-            fi
-            local rc=0
-            wait "$pid" 2>/dev/null || rc=$?
-            echo "exit: $rc"
-          }
-          run_bounded 2100 "$RUNNER_TEMP/boot-base.log" "$APP" capture "$RUNNER_TEMP/screen-base.png" 1500
-          grep -E "^(capture|init):|init first stage|zygote|surfaceflinger|boot_completed|noHypervisor|HVF|HV_UNSUPPORTED" \
-            "$RUNNER_TEMP/boot-base.log" | tail -25 || true
-          echo "--- console size: $(wc -c < "$RUNNER_TEMP/boot-base.log") bytes"
-          echo "--- emulator.log tail"
-          tail -40 "$C17VM_HOME/logs/emulator.log" || true
-          cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-base.log" 2>/dev/null || true
-          cp "$C17VM_HOME/logs/emulator.log" "$RUNNER_TEMP/emulator-base.log" 2>/dev/null || true
-          ls -l "$RUNNER_TEMP/screen-base.png" 2>/dev/null || echo "no base screenshot"
-          exit 0
-
-      - name: Boot the ColorOS 17 GSI (may fail; logs are kept)
-        continue-on-error: true
-        run: |
-          set -uo pipefail
-          export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
-          APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
-          # macOS runners have no GNU timeout, and piping to tee would wait for
-          # EOF if an emulator child survived. Background the app, poll it, kill.
-          run_bounded() {
-            local limit=$1 log=$2; shift 2
-            "$@" > "$log" 2>&1 &
-            local pid=$! waited=0
-            while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt "$limit" ]; do
-              sleep 5; waited=$((waited + 5))
-            done
-            if kill -0 "$pid" 2>/dev/null; then
-              echo "still running after ${limit}s; killing pid $pid"
-              kill -9 "$pid" 2>/dev/null || true
-            fi
-            local rc=0
-            wait "$pid" 2>/dev/null || rc=$?
-            echo "exit: $rc"
-          }
-          run_bounded 2700 "$RUNNER_TEMP/boot-gsi.log" "$APP" capture "$RUNNER_TEMP/screen-gsi.png" 2100 gsi
-          grep -E "^(capture|init):|init first stage|zygote|surfaceflinger|boot_completed|noHypervisor|HVF|HV_UNSUPPORTED|panic" \
-            "$RUNNER_TEMP/boot-gsi.log" | tail -25 || true
-          echo "--- console size: $(wc -c < "$RUNNER_TEMP/boot-gsi.log") bytes"
-          echo "--- emulator.log tail"
-          tail -40 "$C17VM_HOME/logs/emulator.log" || true
-          cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-gsi.log" 2>/dev/null || true
-          cp "$C17VM_HOME/logs/emulator.log" "$RUNNER_TEMP/emulator-gsi.log" 2>/dev/null || true
-          ls -l "$RUNNER_TEMP/screen-gsi.png" 2>/dev/null || echo "no GSI screenshot"
-          exit 0
-
-      - name: Collect logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: boot-logs
-          path: |
-            ${{ runner.temp }}/boot-*.log
-            ${{ runner.temp }}/kernel-*.log
-            ${{ runner.temp }}/logcat-*.log
-            ${{ runner.temp }}/emulator-*.log
-            ${{ runner.temp }}/screen-*.png
-            ${{ runner.temp }}/diagnostics-*.txt
-            ${{ runner.temp }}/checklist*.log
-            ${{ runner.temp }}/args-*.txt
-            ${{ runner.temp }}/super.log
-          if-no-files-found: warn
-          retention-days: 14
-
-  release:
-    needs: [gsi-setup, macos]
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download the DMG
-        uses: actions/download-artifact@v4
-        with:
-          name: C17VM-dmg
-          path: dist
-
-      - name: Create or update the release
+      - name: Attach DMG to release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          NOTES="docs/RELEASE-NOTES.md"
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release edit "$GITHUB_REF_NAME" --notes-file "$NOTES"
-          else
-            gh release create "$GITHUB_REF_NAME" --title "C17VM $GITHUB_REF_NAME" \
-              --notes-file "$NOTES"
-          fi
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --title "C17VM $GITHUB_REF_NAME" --notes "Automated build of C17VM.app."
           gh release upload "$GITHUB_REF_NAME" dist/C17VM.dmg --clobber
