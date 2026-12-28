@@ -158,7 +158,7 @@ final class EmulatorLauncher {
             "-no-snapshot",
             "-no-metrics",
             "-no-boot-anim",
-            "-gpu", "swiftshader_indirect",
+            "-gpu", usedSoftwareEmulation ? "swiftshader_indirect" : "host",
             "-show-kernel",
             "-logcat-output", paths.logcatURL.path,
             "-port", "5554",
