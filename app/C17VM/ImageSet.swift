@@ -168,7 +168,7 @@ enum ImageSet {
         let path = paths.gsiSuperImageURL
         guard FileManager.default.fileExists(atPath: path.path) else {
             return [Check(role: .system, title: "ColorOS super image", path: path,
-                          status: .missing, detail: "Will be built from the GSI after setup.",
+                          status: .optional, detail: "Not built yet. Made on the first ColorOS boot.",
                           isRequired: false)]
         }
         let layout = DiskImage.layout(path)
