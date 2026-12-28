@@ -210,6 +210,9 @@ final class EmulatorLauncher {
             }
         }
 
+        // A QEMU left over from a crashed run still holds the AVD.
+        killOrphans(named: mode.avdName)
+
         try prepareAVD(mode: mode, paths: paths, config: config)
         usedSoftwareEmulation = false
 
@@ -439,7 +442,8 @@ final class EmulatorLauncher {
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             let text = line.trimmingCharacters(in: .whitespaces)
             guard text.contains("qemu-system-aarch64"),
-                  Self.commandLine(text, hasWord: needle) else { continue }
+                  Self.commandLine(text, hasWord: needle)
+                    || Self.commandLine(text, hasWord: "-avd \(avd)") else { continue }
             let pidText = text.prefix { $0 != " " }
             if let pid = Int32(pidText) { victims.append(pid) }
         }
