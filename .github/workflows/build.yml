@@ -39,6 +39,12 @@ jobs:
       - name: Console lines survive fragmentation
         run: ./scripts/test-console.sh
 
+      - name: A missing hypervisor is retried in software
+        run: ./scripts/test-hvf-fallback.sh
+
+      - name: A guest screenshot is saved
+        run: ./scripts/test-capture.sh
+
       - name: Download, verify and install the ColorOS GSI
         run: |
           set -euo pipefail
@@ -307,17 +313,15 @@ jobs:
             wait "$pid" 2>/dev/null
             echo "exit: $?"
           }
-          run_bounded 1500 "$RUNNER_TEMP/boot-base.log" "$APP" boot 900
-          grep -E "init: init first stage started|zygote|surfaceflinger|boot_completed|noHypervisor|HVF|HV_UNSUPPORTED" \
-            "$RUNNER_TEMP/boot-base.log" | tail -20 || true
+          run_bounded 2100 "$RUNNER_TEMP/boot-base.log" "$APP" capture "$RUNNER_TEMP/screen-base.png" 1500
+          grep -E "^(capture|init):|init first stage|zygote|surfaceflinger|boot_completed|noHypervisor|HVF|HV_UNSUPPORTED" \
+            "$RUNNER_TEMP/boot-base.log" | tail -25 || true
           echo "--- console size: $(wc -c < "$RUNNER_TEMP/boot-base.log") bytes"
           echo "--- emulator.log tail"
           tail -40 "$C17VM_HOME/logs/emulator.log" || true
-          cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-base.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-base.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/emulator.log" "$RUNNER_TEMP/emulator-base.log" 2>/dev/null || true
-          run_bounded 180 "$RUNNER_TEMP/screen-base.txt" "$APP" screen "$RUNNER_TEMP/screen-base.png"
-          run_bounded 180 "$RUNNER_TEMP/diagnostics-base.txt" "$APP" diagnostics
+          ls -l "$RUNNER_TEMP/screen-base.png" 2>/dev/null || echo "no base screenshot"
           exit 0
 
       - name: Boot the ColorOS 17 GSI (may fail; logs are kept)
@@ -342,17 +346,15 @@ jobs:
             wait "$pid" 2>/dev/null
             echo "exit: $?"
           }
-          run_bounded 1500 "$RUNNER_TEMP/boot-gsi.log" "$APP" boot 900 gsi
-          grep -E "init: init first stage started|zygote|surfaceflinger|boot_completed|noHypervisor|HVF|HV_UNSUPPORTED" \
-            "$RUNNER_TEMP/boot-gsi.log" | tail -20 || true
+          run_bounded 2700 "$RUNNER_TEMP/boot-gsi.log" "$APP" capture "$RUNNER_TEMP/screen-gsi.png" 2100 gsi
+          grep -E "^(capture|init):|init first stage|zygote|surfaceflinger|boot_completed|noHypervisor|HVF|HV_UNSUPPORTED|panic" \
+            "$RUNNER_TEMP/boot-gsi.log" | tail -25 || true
           echo "--- console size: $(wc -c < "$RUNNER_TEMP/boot-gsi.log") bytes"
           echo "--- emulator.log tail"
           tail -40 "$C17VM_HOME/logs/emulator.log" || true
-          cp "$C17VM_HOME/logs/kernel.log" "$RUNNER_TEMP/kernel-gsi.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/logcat.log" "$RUNNER_TEMP/logcat-gsi.log" 2>/dev/null || true
           cp "$C17VM_HOME/logs/emulator.log" "$RUNNER_TEMP/emulator-gsi.log" 2>/dev/null || true
-          run_bounded 180 "$RUNNER_TEMP/screen-gsi.txt" "$APP" screen "$RUNNER_TEMP/screen-gsi.png"
-          run_bounded 180 "$RUNNER_TEMP/diagnostics-gsi.txt" "$APP" diagnostics
+          ls -l "$RUNNER_TEMP/screen-gsi.png" 2>/dev/null || echo "no GSI screenshot"
           exit 0
 
       - name: Collect logs

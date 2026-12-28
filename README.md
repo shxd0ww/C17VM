@@ -68,7 +68,8 @@ delete that folder to uninstall.
 * Virtual fingerprint: `finger touch` over the emulator console.
 * `c17vm-setup` CLI (inside the app bundle) exposes `status`, `prepare`,
   `verify`, `verify-hash`, `avd`, `identify`, `checklist`, `import`, `super`,
-  `diagnostics`, `watch`, `screen` and `boot` for CI and for support.
+  `diagnostics`, `watch`, `screen`, `boot` and `capture` for CI and for support.
+  `capture` boots, waits for adb and saves a real guest screenshot.
 
 ## What does not work yet
 
@@ -106,6 +107,7 @@ C17VM_HOME=/tmp/c17vm-home ./dist/c17vm-setup prepare base
 C17VM_HOME=/tmp/c17vm-home ./dist/c17vm-setup prepare emulator
 C17VM_HOME=/tmp/c17vm-home ./dist/c17vm-setup status
 C17VM_HOME=/tmp/c17vm-home ./dist/c17vm-setup boot 900   # macOS arm64
+C17VM_HOME=/tmp/c17vm-home ./dist/c17vm-setup capture /tmp/base.png 1500
 ```
 
 ## Documentation

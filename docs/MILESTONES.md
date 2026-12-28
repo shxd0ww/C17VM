@@ -200,6 +200,17 @@ Two bugs came out of that same log:
   guest", although HVF had been disabled successfully and the retry died for a
   different reason. The check read the whole log, including the first attempt's
   `HVF error`. It now reads only the bytes written after the retry began.
+* The GSI step in the run after that produced 9 KB of console and no boot: the
+  emulator reported `HVF error: HV_UNSUPPORTED` and then kept the wrapper alive
+  for its 10-20 s shutdown grace, so `start()` saw a live process, reported a
+  running emulator, and never retried in software. The log now decides, not
+  `isRunning`. `scripts/test-hvf-fallback.sh` drives the CLI with an emulator
+  that prints the HVF error and lingers 15 s, and asserts the retry happens and
+  reaches `init first stage`.
+* The base boot on the same run reached `SystemServer: Entered the Android
+  system server!` (guest 358 s) under software emulation, with 1.3 MB of
+  logcat, so the guest userspace does run without a hypervisor; it is only
+  slow.
 * The GSI panicked 15 s into every boot with `Attempted to kill init!
   exitcode=0x00007f00`, right after `partition(s) not found after polling
   timeout: super`. The serial console also showed the kernel exposing one

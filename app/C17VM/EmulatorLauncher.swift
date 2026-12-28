@@ -213,38 +213,45 @@ final class EmulatorLauncher {
         try prepareAVD(mode: mode, paths: paths, config: config)
         usedSoftwareEmulation = false
 
+        let firstFrom = logSize
         try launch(mode: mode, paths: paths, config: config, wipeData: wipeData, notifyExit: false)
         settle()
-        if process?.isRunning ?? false {
+        // The emulator wrapper keeps running for 10-20 s after QEMU gives up,
+        // so the log, not `isRunning`, decides whether this attempt failed.
+        let firstTail = logTail(from: firstFrom)
+        if !Self.isHypervisorFailure(firstTail) {
             wireExit()
+            guard process?.isRunning ?? false else {
+                throw EmulatorError.launchFailed(Self.fatalDiagnostic(in: firstTail)
+                    ?? "the emulator exited during start-up")
+            }
             return 5554
         }
 
-        let tail = logTail(from: 0)
-        let missingHypervisor = tail.contains("HV_UNSUPPORTED") || tail.contains("HVF error")
-        guard missingHypervisor else {
-            wireExit()
-            throw EmulatorError.launchFailed(Self.fatalDiagnostic(in: tail)
-                ?? "the emulator exited during start-up")
-        }
         onLog?("Hardware virtualisation is unavailable; retrying with software emulation. This is slow.")
+        process?.terminate()
         killOrphans()
         let retryFrom = logSize
         usedSoftwareEmulation = true
         try launch(mode: mode, paths: paths, config: config, wipeData: wipeData, notifyExit: true)
         settle()
-        if process?.isRunning ?? false { return 5554 }
+        wireExit()
         let retryTail = logTail(from: retryFrom)
-        if retryTail.contains("HV_UNSUPPORTED") || retryTail.contains("HVF error") {
+        if Self.isHypervisorFailure(retryTail) {
             throw EmulatorError.noHypervisor(Self.hypervisorSupport() ?? "kern.hv_support unknown")
         }
-        throw EmulatorError.launchFailed(Self.fatalDiagnostic(in: retryTail)
-            ?? "software emulation also exited")
+        guard process?.isRunning ?? false else {
+            throw EmulatorError.launchFailed(Self.fatalDiagnostic(in: retryTail)
+                ?? "software emulation also exited")
+        }
+        return 5554
     }
 
-    /// The line that explains a failure, not the first line that mentions
-    /// "error": the emulator always prints a harmless
-    /// `Unable to connect to adb daemon on port: 5037` before it starts QEMU.
+    static func isHypervisorFailure(_ log: String) -> Bool {
+        log.contains("HV_UNSUPPORTED") || log.contains("HVF error")
+            || log.contains("failed to initialize HVF")
+    }
+
     /// Bytes written to the emulator log so far.
     var logSize: Int {
         guard let url = emulatorLogURL else { return 0 }
@@ -252,6 +259,9 @@ final class EmulatorLauncher {
         return values?.fileSize ?? 0
     }
 
+    /// The line that explains a failure, not the first line that mentions
+    /// "error": the emulator always prints a harmless
+    /// `Unable to connect to adb daemon on port: 5037` before it starts QEMU.
     static func fatalDiagnostic(in log: String) -> String? {
         let lines = log.split(separator: "\n").map {
             $0.trimmingCharacters(in: .whitespaces)
@@ -333,6 +343,14 @@ final class EmulatorLauncher {
         process.arguments = args
         process.environment = environment
         process.currentDirectoryURL = paths.emulatorDir
+
+        // A retry replaces the pipes; the old readers must stop first or both
+        // attempts keep writing into the same log.
+        outPipe?.fileHandleForReading.readabilityHandler = nil
+        errPipe?.fileHandleForReading.readabilityHandler = nil
+        logLock.lock()
+        pendingBytes.removeAll()
+        logLock.unlock()
 
         let outPipe = Pipe(), errPipe = Pipe()
         process.standardOutput = outPipe

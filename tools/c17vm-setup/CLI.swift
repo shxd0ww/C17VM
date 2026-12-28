@@ -23,6 +23,9 @@ struct C17VMSetup {
           avd                 write the AVD the app uses
           identify <path>     say what a file is, from its bytes
           checklist           every required file, with the reason when missing
+          boot [seconds] [gsi] report console markers while the emulator runs
+          capture <png> <seconds> [gsi]
+                              boot, wait for adb, and save a guest screenshot
           import <path>       install a base, GSI or emulator you already have
           super               build the ColorOS super image and verify it
           diagnostics         print the report behind Copy Diagnostics
@@ -231,6 +234,103 @@ struct C17VMSetup {
                 exit(markers.isEmpty ? 1 : 0)
             } catch {
                 FileHandle.standardError.write(Data("boot: \(error.localizedDescription)\n".utf8))
+                exit(1)
+            }
+
+        case "capture":
+            // Boots, waits for adb, and keeps the last screenshot. This is the
+            // app's own path: a frame from the guest, not a log line.
+            guard arguments.count > 2 else { usage() }
+            let out = URL(fileURLWithPath: arguments[1])
+            let seconds = Int(arguments[2]) ?? 1800
+            let bootMode: BootMode = arguments.contains("gsi") ? BootMode.gsi : BootMode.base
+            let launcher = EmulatorLauncher()
+            var markers = Set<String>()
+            var consoleLines = 0
+            launcher.onLog = { line in
+                consoleLines += 1
+                if consoleLines <= 40 || line.localizedCaseInsensitiveContains("init:")
+                    || line.contains("boot_completed") {
+                    print(line)
+                    fflush(stdout)
+                }
+                for marker in ["init: init first stage started", "init: Starting service 'zygote'",
+                               "init: Starting service 'surfaceflinger'", "sys.boot_completed"] {
+                    if line.contains(marker) { markers.insert(marker) }
+                }
+            }
+            let started = Date()
+            DispatchQueue.global().asyncAfter(deadline: .now() + Double(seconds) + 120) {
+                print("capture: watchdog fired after \(seconds + 120)s; exiting")
+                fflush(stdout)
+                exit(2)
+            }
+            do {
+                if bootMode == .gsi {
+                    let detail = try GSIBoot.prepare(paths: paths) { fraction, message in
+                        print("  \(Int(fraction * 100))% \(message)")
+                        fflush(stdout)
+                    }
+                    print("capture: super image ready (\(detail))")
+                }
+                let port = try launcher.start(mode: bootMode, paths: paths, config: DeviceConfig())
+                print("capture: emulator started (console port \(port)), waiting up to \(seconds)s")
+                fflush(stdout)
+
+                let adb = ADBClient(paths: paths)
+                adb.startServer()
+                var shot: Data?
+                var online = false
+                var finished = false
+                let deadline = started.addingTimeInterval(Double(seconds))
+                var nextReport = started.addingTimeInterval(30)
+                var nextShot = started
+                while Date() < deadline && launcher.isRunning {
+                    spinRunLoop(seconds: 2)
+                    let elapsed = Int(Date().timeIntervalSince(started))
+                    if !online && adb.isOnline() {
+                        online = true
+                        print("capture: adb online after \(elapsed)s")
+                        fflush(stdout)
+                    }
+                    if online {
+                        let booted = (adb.shell("getprop sys.boot_completed") ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+                        if booted { finished = true }
+                        if booted || Date() >= nextShot {
+                            nextShot = Date().addingTimeInterval(20)
+                            if let png = adb.screenshotPNG(), png.count > 4096 {
+                                shot = png
+                                print("capture: screenshot after \(elapsed)s, "
+                                      + "\(png.count) bytes, boot_completed=\(booted)")
+                                fflush(stdout)
+                            }
+                        }
+                        if finished { break }
+                    }
+                    if Date() >= nextReport {
+                        nextReport = Date().addingTimeInterval(30)
+                        print("capture: \(elapsed)s/\(seconds)s, \(consoleLines) console lines, "
+                              + "adb \(online ? "online" : "offline")")
+                        fflush(stdout)
+                    }
+                }
+                let size = adb.wmSize() ?? "unknown"
+                let density = adb.wmDensity() ?? "unknown"
+                launcher.stop()
+                guard let shot else {
+                    FileHandle.standardError.write(Data("capture: no screenshot was taken\n".utf8))
+                    exit(1)
+                }
+                try shot.write(to: out)
+                print("capture: saved \(shot.count) bytes to \(out.path)")
+                print("capture: guest \(size) @\(density)")
+                print("capture: boot_completed=\(finished)")
+                print("capture: markers: " + markers.sorted().joined(separator: ", "))
+                exit(finished ? 0 : 1)
+            } catch {
+                launcher.stop()
+                FileHandle.standardError.write(Data("capture: \(error.localizedDescription)\n".utf8))
                 exit(1)
             }
 
