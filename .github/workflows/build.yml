@@ -244,11 +244,11 @@ jobs:
           export C17VM_HOME="$RUNNER_TEMP/c17vm-home"
           APP="$RUNNER_TEMP/Applications/C17VM.app/Contents/MacOS/c17vm-setup"
           "$APP" paths
-          "$APP" prepare base
-          "$APP" prepare emulator
-          "$APP" prepare platformTools
+          # One call for every item, which is what the Set Up C17VM button does.
+          "$APP" prepare all
           "$APP" verify base
           "$APP" verify emulator
+          "$APP" verify gsi
           "$APP" checklist | tee "$RUNNER_TEMP/checklist.log"
           test -x "$C17VM_HOME/emulator/emulator"
           test -x "$C17VM_HOME/platform-tools/adb"
