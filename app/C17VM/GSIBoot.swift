@@ -32,8 +32,8 @@ enum GSIBoot {
         }
         let gsiBytes = (try? paths.gsiSystemImageURL.resourceValues(forKeys: [.fileSizeKey]).fileSize)
             .map(Int64.init) ?? 0
-        // Images built before format 2 have a broken partition table.
-        return manifest.format != 2 || gsiBytes != manifest.gsiBytes || gsiModified(paths) != manifest.gsiModified
+        // Older formats have a broken table or lack the vendor partition.
+        return manifest.format != 3 || gsiBytes != manifest.gsiBytes || gsiModified(paths) != manifest.gsiModified
             || baseModified(paths) != manifest.baseModified
     }
 
@@ -74,7 +74,7 @@ enum GSIBoot {
                 baseModified: baseModified(paths),
                 builtAt: Date(),
                 note: "system.img holds the GSI unchanged",
-                format: 2)
+                format: 3)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(manifest).write(to: paths.superManifestURL, options: .atomic)
