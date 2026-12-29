@@ -222,6 +222,7 @@ enum SuperImageBuilder {
                 let extent = tables.subdata(in: offset..<(offset + extents.size))
                 guard let sectors = DiskImage.uint64(extent, 0),
                       let targetType = DiskImage.uint32(extent, 8), targetType == 0,
+                      DiskImage.uint32(extent, 20) == 0,
                       let targetData = DiskImage.uint64(extent, 12) else {
                     throw SuperImageError.verification("system has a non-linear extent")
                 }
@@ -411,7 +412,7 @@ enum SuperImageBuilder {
         put64(&extent, 0, UInt64(gsiBytes / sector))
         put32(&extent, 8, 0)                        // LP_TARGET_TYPE_LINEAR
         put64(&extent, 12, UInt64(dataOffset / sector))
-        put32(&extent, 20, 1)                       // LP_TARGET_SOURCE_BLOCK_DEVICE
+        put32(&extent, 20, 0)                       // index of the only block device
         tables.append(extent)
 
         let groupsOffset = tables.count
