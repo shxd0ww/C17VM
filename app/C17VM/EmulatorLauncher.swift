@@ -154,7 +154,6 @@ final class EmulatorLauncher {
     func launchArguments(mode: BootMode, paths: AppPaths, config: DeviceConfig) -> [String] {
         var args = [
             "-avd", mode.avdName,
-            "-no-window",
             "-no-snapshot",
             "-no-metrics",
             "-no-boot-anim",
@@ -163,6 +162,9 @@ final class EmulatorLauncher {
             "-logcat-output", paths.logcatURL.path,
             "-port", "5554",
         ]
+        // With hardware acceleration the emulator draws in its own window,
+        // which is far faster than copying screenshots over adb.
+        if usedSoftwareEmulation { args.append("-no-window") }
         if usedSoftwareEmulation {
             // -accel off alone was not enough: the emulator still initialised
             // HVF and died in hvf_init_vcpu, so the HVF feature is turned off
