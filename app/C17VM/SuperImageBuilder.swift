@@ -45,6 +45,69 @@ enum SuperImageBuilder {
         let vbmetaSectors: Int64
     }
 
+    /// A logical partition taken unchanged from the base's `super`.
+    struct BasePartition {
+        let name: Data                  // 36 bytes, as stored
+        let attributes: UInt32
+        /// Sector counts and sector offsets inside the base `super`.
+        var extents: [(sectors: Int64, source: Int64)]
+        /// Sector offsets chosen for the new `super`.
+        var targets: [Int64] = []
+    }
+
+    /// Every partition in the base except `system`: the vendor fstab mounts
+    /// them from `super`, so first-stage init fails without them.
+    static func basePartitions(_ image: URL, superOffset: Int64) throws -> [BasePartition] {
+        let metadataOffset = superOffset + reservedBytes + geometryBytes * 2
+        guard let handle = try? FileHandle(forReadingFrom: image) else {
+            throw SuperImageError.write("cannot read \(image.path)")
+        }
+        defer { try? handle.close() }
+        guard let header = DiskImage.read(handle, at: metadataOffset, count: headerSize),
+              DiskImage.uint32(header, 0) == 0x414C_5030 else {
+            throw SuperImageError.write("the base super has no readable metadata")
+        }
+        func field(_ offset: Int) -> Int { Int(DiskImage.uint32(header, offset) ?? 0) }
+        guard let tables = DiskImage.read(handle, at: metadataOffset + Int64(field(8)),
+                                          count: field(44)),
+              tables.count == field(44) else {
+            throw SuperImageError.write("cannot read the base super tables")
+        }
+
+        var result: [BasePartition] = []
+        for index in 0..<field(84) {
+            let start = field(80) + index * field(88)
+            guard start + 52 <= tables.count else {
+                throw SuperImageError.write("the base partition table is truncated")
+            }
+            let entry = tables.subdata(in: start..<(start + 52))
+            let name = entry.subdata(in: 0..<36)
+            if cString(name) == "system" { continue }
+            let first = Int(DiskImage.uint32(entry, 40) ?? 0)
+            var extents: [(sectors: Int64, source: Int64)] = []
+            for e in 0..<Int(DiskImage.uint32(entry, 44) ?? 0) {
+                let offset = field(92) + (first + e) * field(100)
+                guard offset + 24 <= tables.count else {
+                    throw SuperImageError.write("the base extent table is truncated")
+                }
+                let extent = tables.subdata(in: offset..<(offset + 24))
+                guard DiskImage.uint32(extent, 8) == 0,
+                      let sectors = DiskImage.uint64(extent, 0),
+                      let data = DiskImage.uint64(extent, 12) else {
+                    throw SuperImageError.write("the base has a non-linear extent")
+                }
+                extents.append((Int64(sectors), Int64(data)))
+            }
+            result.append(BasePartition(name: name,
+                                        attributes: DiskImage.uint32(entry, 36) ?? 1,
+                                        extents: extents))
+        }
+        guard result.contains(where: { cString($0.name) == "vendor" }) else {
+            throw SuperImageError.write("the base super has no vendor partition")
+        }
+        return result
+    }
+
     // MARK: - Build
 
     static func build(gsi: URL,
@@ -63,7 +126,19 @@ enum SuperImageBuilder {
         let geometryBytes2 = geometryBytes * 2
         let metadataArea = metadataMaxSize * metadataSlots * 2
         let dataOffset = roundUp(reservedBytes + geometryBytes2 + metadataArea, alignment)
-        let superBytes = roundUp(dataOffset + gsiBytes, alignment)
+        guard let baseSuper = baseLayout.superPartition else {
+            throw SuperImageError.noBaseForTemplate
+        }
+        var extras = try basePartitions(baseSystemImage, superOffset: baseSuper.offset)
+        // The base partitions go after the GSI, each on a 1 MiB boundary.
+        var end = roundUp(dataOffset + gsiBytes, alignment)
+        for i in extras.indices {
+            for extent in extras[i].extents {
+                extras[i].targets.append(end / sector)
+                end = roundUp(end + extent.sectors * sector, alignment)
+            }
+        }
+        let superBytes = end
         let vbmeta = baseLayout.partitions.first { $0.name == "vbmeta" }
         let vbmetaSectors = max(vbmeta?.byteCount ?? 0, 2048) / sector
         let superStartSector = 2048 + vbmetaSectors
@@ -99,8 +174,18 @@ enum SuperImageBuilder {
             let superOffset = superStartSector * sector
             progress?(0.04, "Writing super metadata…")
             try write(makeSuperArea(superBytes: superBytes, gsiBytes: gsiBytes,
-                                    dataOffset: dataOffset),
+                                    dataOffset: dataOffset, extras: extras),
                       to: handle, at: superOffset)
+
+            progress?(0.06, "Copying vendor and the other base partitions…")
+            for partition in extras {
+                for (extent, target) in zip(partition.extents, partition.targets) {
+                    try copy(baseSystemImage, handle: handle,
+                             from: baseSuper.offset + extent.source * sector,
+                             to: superOffset + target * sector,
+                             length: extent.sectors * sector)
+                }
+            }
 
             progress?(0.08, "Copying the ColorOS system image…")
             try copyStreaming(gsi, handle: handle, at: superOffset + dataOffset,
@@ -357,13 +442,14 @@ enum SuperImageBuilder {
     /// The beginning of the super partition: reserved bytes, both geometry
     /// copies, the two metadata slots with their backups, and padding up to
     /// the first logical sector.
-    static func makeSuperArea(superBytes: Int64, gsiBytes: Int64, dataOffset: Int64) -> Data {
+    static func makeSuperArea(superBytes: Int64, gsiBytes: Int64, dataOffset: Int64,
+                              extras: [BasePartition]) -> Data {
         var area = Data(repeating: 0, count: Int(reservedBytes))
         let geometry = makeGeometry()
         area.append(geometry)
         area.append(geometry)
         let metadata = makeMetadata(superBytes: superBytes, gsiBytes: gsiBytes,
-                                    dataOffset: dataOffset)
+                                    dataOffset: dataOffset, extras: extras)
         var slot = metadata
         if slot.count < Int(metadataMaxSize) {
             slot.append(Data(repeating: 0, count: Int(metadataMaxSize) - slot.count))
@@ -392,7 +478,8 @@ enum SuperImageBuilder {
         return geometry
     }
 
-    static func makeMetadata(superBytes: Int64, gsiBytes: Int64, dataOffset: Int64) -> Data {
+    static func makeMetadata(superBytes: Int64, gsiBytes: Int64, dataOffset: Int64,
+                             extras: [BasePartition]) -> Data {
         let partitionEntry = 52
         let extentEntry = 24
         let groupEntry = 48
@@ -407,6 +494,18 @@ enum SuperImageBuilder {
         put32(&partition, 48, 1)            // group 1, as the API 37 image does
         tables.append(partition)
 
+        var extentIndex = 1                 // 0 belongs to system
+        for extra in extras {
+            var entry = Data(repeating: 0, count: partitionEntry)
+            entry.replaceSubrange(0..<36, with: extra.name)
+            put32(&entry, 36, extra.attributes)
+            put32(&entry, 40, UInt32(extentIndex))
+            put32(&entry, 44, UInt32(extra.extents.count))
+            put32(&entry, 48, 1)
+            tables.append(entry)
+            extentIndex += extra.extents.count
+        }
+
         let extentsOffset = tables.count
         var extent = Data(repeating: 0, count: extentEntry)
         put64(&extent, 0, UInt64(gsiBytes / sector))
@@ -414,6 +513,17 @@ enum SuperImageBuilder {
         put64(&extent, 12, UInt64(dataOffset / sector))
         put32(&extent, 20, 0)                       // index of the only block device
         tables.append(extent)
+
+        var groupBytes = gsiBytes
+        for extra in extras {
+            for (source, target) in zip(extra.extents, extra.targets) {
+                var more = Data(repeating: 0, count: extentEntry)
+                put64(&more, 0, UInt64(source.sectors))
+                put64(&more, 12, UInt64(target))
+                tables.append(more)         // linear, block device 0
+                groupBytes += source.sectors * sector
+            }
+        }
 
         let groupsOffset = tables.count
         var defaultGroup = Data(repeating: 0, count: groupEntry)
@@ -423,7 +533,7 @@ enum SuperImageBuilder {
         var emulatorGroup = Data(repeating: 0, count: groupEntry)
         let groupName = "emulator_dynamic_partitions"
         emulatorGroup.replaceSubrange(0..<groupName.utf8.count, with: Data(groupName.utf8))
-        put64(&emulatorGroup, 40, UInt64(gsiBytes))
+        put64(&emulatorGroup, 40, UInt64(groupBytes))
         tables.append(emulatorGroup)
 
         let devicesOffset = tables.count
@@ -441,8 +551,8 @@ enum SuperImageBuilder {
         put16(&header, 6, 0)
         put32(&header, 8, UInt32(headerSize))
         put32(&header, 44, UInt32(tables.count))
-        put32(&header, 80, 0); put32(&header, 84, 1); put32(&header, 88, UInt32(partitionEntry))
-        put32(&header, 92, UInt32(extentsOffset)); put32(&header, 96, 1)
+        put32(&header, 80, 0); put32(&header, 84, UInt32(1 + extras.count)); put32(&header, 88, UInt32(partitionEntry))
+        put32(&header, 92, UInt32(extentsOffset)); put32(&header, 96, UInt32(extentIndex))
         put32(&header, 100, UInt32(extentEntry))
         put32(&header, 104, UInt32(groupsOffset)); put32(&header, 108, 2)
         put32(&header, 112, UInt32(groupEntry))
