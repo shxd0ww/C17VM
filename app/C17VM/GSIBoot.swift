@@ -6,6 +6,7 @@ struct SuperManifest: Codable {
     var baseModified: Double
     var builtAt: Date
     var note: String
+    var format: Int?
 }
 
 /// Turns the installed ColorOS GSI into something the Android 17 base can boot:
@@ -31,7 +32,8 @@ enum GSIBoot {
         }
         let gsiBytes = (try? paths.gsiSystemImageURL.resourceValues(forKeys: [.fileSizeKey]).fileSize)
             .map(Int64.init) ?? 0
-        return gsiBytes != manifest.gsiBytes || gsiModified(paths) != manifest.gsiModified
+        // Images built before format 2 have a broken partition table.
+        return manifest.format != 2 || gsiBytes != manifest.gsiBytes || gsiModified(paths) != manifest.gsiModified
             || baseModified(paths) != manifest.baseModified
     }
 
@@ -71,7 +73,8 @@ enum GSIBoot {
                 gsiModified: gsiModified(paths),
                 baseModified: baseModified(paths),
                 builtAt: Date(),
-                note: "system.img holds the GSI unchanged")
+                note: "system.img holds the GSI unchanged",
+                format: 2)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(manifest).write(to: paths.superManifestURL, options: .atomic)
