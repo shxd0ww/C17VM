@@ -183,3 +183,41 @@ struct ADBClient {
         return String(decoding: data, as: UTF8.self)
     }
 }
+
+extension ADBClient {
+    /// ColorOS's Wi-Fi code crashes system_server when Android has no Ethernet
+    /// service, and Android only starts it on devices that declare the feature.
+    /// The system partition cannot be remounted on this build, so a copy of
+    /// the permissions folder is mounted over it and the framework restarted.
+    /// The mount is lost on reboot, so this runs on every boot.
+    func declareEthernet(avd: String, log: (String) -> Void) {
+        // Never touch another virtual device on the same port.
+        let name = (try? run(["emu", "avd", "name"])) ?? Data()
+        guard String(decoding: name, as: UTF8.self).contains(avd) else { return }
+
+        _ = try? run(["root"])
+        Thread.sleep(forTimeInterval: 3)
+        for _ in 0..<60 where !isOnline() { Thread.sleep(forTimeInterval: 2) }
+
+        let target = "/system/etc/permissions/c17vm.ethernet.xml"
+        if (try? run(["shell", "ls", target], question: "check")) != nil { return }
+
+        let script = """
+        set -e
+        mkdir -p /dev/c17perm
+        cp -r /system/etc/permissions/. /dev/c17perm/
+        echo '<permissions><feature name="android.hardware.ethernet" /></permissions>' > /dev/c17perm/c17vm.ethernet.xml
+        chmod 755 /dev/c17perm
+        chmod 644 /dev/c17perm/*.xml
+        mount -o bind /dev/c17perm /system/etc/permissions
+        stop
+        start
+        """
+        do {
+            try run(["shell", script], timeout: 90, question: "Ethernet fix")
+            log("Ethernet fix applied. Android's interface is restarting.")
+        } catch {
+            log(error.localizedDescription)
+        }
+    }
+}
