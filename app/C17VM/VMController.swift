@@ -49,6 +49,7 @@ final class VMController: ObservableObject {
     private var dragStart: (Int, Int)?
     private var lastFrameAt = Date.distantPast
     private var frameFailures = 0
+    private var ethernetFixStarted = false
 
     init() {
         let paths = AppPaths()
@@ -225,6 +226,7 @@ final class VMController: ObservableObject {
         state = .idle
         frame = nil
         adbOnline = false
+        ethernetFixStarted = false
         bootCompleted = false
         guestSize = nil
         guestDensity = nil
@@ -301,6 +303,16 @@ final class VMController: ObservableObject {
             Task { @MainActor in
                 if online && !self.adbOnline { self.appendLog("adb connected to the guest.") }
                 self.adbOnline = online
+                if online && !self.ethernetFixStarted
+                    && self.emulator.avdName == BootMode.gsi.avdName {
+                    self.ethernetFixStarted = true
+                    let client = self.adb
+                    DispatchQueue.global(qos: .utility).async { [weak self] in
+                        client.declareEthernet(avd: BootMode.gsi.avdName) { line in
+                            Task { @MainActor in self?.appendLog(line) }
+                        }
+                    }
+                }
                 self.guestSize = size
                 self.guestDensity = density
                 if booted && !self.bootCompleted {
