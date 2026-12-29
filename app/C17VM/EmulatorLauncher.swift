@@ -157,7 +157,9 @@ final class EmulatorLauncher {
             "-no-snapshot",
             "-no-metrics",
             "-no-boot-anim",
-            "-gpu", usedSoftwareEmulation ? "swiftshader_indirect" : "host",
+            // ColorOS uses software graphics for now: the host GPU path logs
+            // "Failed to find ColorBuffer" with a black screen.
+            "-gpu", usedSoftwareEmulation || mode == .gsi ? "swiftshader_indirect" : "host",
             "-show-kernel",
             "-logcat-output", paths.logcatURL.path,
             "-port", "5554",
