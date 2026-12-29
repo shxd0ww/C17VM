@@ -248,7 +248,10 @@ final class VMController: ObservableObject {
 
     private func startScreenLoop() {
         screenTimer?.invalidate()
-        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+        // Only a preview when the emulator has its own window: frequent
+        // screenshots slow the guest down.
+        let interval: TimeInterval = emulator.usedSoftwareEmulation ? 0.2 : 3
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             self?.grabFrame()
         }
         RunLoop.main.add(timer, forMode: .common)
