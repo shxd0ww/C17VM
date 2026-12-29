@@ -326,7 +326,9 @@ final class EmulatorLauncher {
         environment["ANDROID_AVD_HOME"] = paths.avdHome.path
         environment["ANDROID_EMULATOR_HOME"] = paths.androidHome.path
         environment["ANDROID_USER_HOME"] = paths.androidHome.path
-        environment["QT_QPA_PLATFORM"] = "offscreen"
+        // Offscreen is only for headless runs. The emulator's own window
+        // needs Qt's normal macOS plugin.
+        environment["QT_QPA_PLATFORM"] = usedSoftwareEmulation ? "offscreen" : nil
         return environment
     }
 
