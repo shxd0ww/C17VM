@@ -32,6 +32,9 @@ final class DownloadsWatcher {
     private var dismissed: Set<String> = []
     private var folders: [URL] = []
     private var scanning = false
+    /// The command-line tool turns this off: it cannot receive results posted
+    /// back to the main queue.
+    var scansInBackground = true
 
     deinit { timer?.invalidate() }
 
@@ -69,7 +72,7 @@ final class DownloadsWatcher {
         var seen = self.seen
         var identified = self.identified
 
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        let work = { [weak self] in
             let fm = FileManager.default
             var found: [Candidate] = []
             for folder in folders {
@@ -98,7 +101,7 @@ final class DownloadsWatcher {
                 }
             }
 
-            DispatchQueue.main.async {
+            let apply = {
                 guard let self else { return }
                 self.seen = seen
                 self.identified = identified
@@ -107,6 +110,16 @@ final class DownloadsWatcher {
                     .filter { !self.dismissed.contains($0.url.path) }
                     .sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
             }
+            if self?.scansInBackground == true {
+                DispatchQueue.main.async(execute: apply)
+            } else {
+                apply()
+            }
+        }
+        if scansInBackground {
+            DispatchQueue.global(qos: .utility).async(execute: work)
+        } else {
+            work()
         }
     }
 
