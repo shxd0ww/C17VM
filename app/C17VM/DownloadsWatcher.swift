@@ -31,6 +31,7 @@ final class DownloadsWatcher {
     private var identified: [String: ArchiveKind] = [:]
     private var dismissed: Set<String> = []
     private var folders: [URL] = []
+    private var scanning = false
 
     deinit { timer?.invalidate() }
 
@@ -59,40 +60,54 @@ final class DownloadsWatcher {
         timer = nil
     }
 
+    /// Looking inside large archives is slow, so it happens off the main
+    /// thread; doing it there froze the app at launch.
     func scan() {
-        let fm = FileManager.default
-        var found: [Candidate] = []
-        for folder in folders {
-            let contents = (try? fm.contentsOfDirectory(at: folder,
-                                                        includingPropertiesForKeys: [.fileSizeKey],
-                                                        options: [.skipsHiddenFiles])) ?? []
-            for url in contents {
-                let ext = url.pathExtension.lowercased()
-                guard ext == "zip" || ext == "img" else { continue }
-                guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
-                    .map(Int64.init), size > 1_000_000 else { continue }
-                // Wait until the size stops changing: a browser download that
-                // is still in flight must not be identified.
-                if let previous = seen[url.path], previous != size {
-                    seen[url.path] = size
-                    identified[url.path] = nil
-                    continue
+        guard !scanning else { return }
+        scanning = true
+        let folders = self.folders
+        var seen = self.seen
+        var identified = self.identified
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let fm = FileManager.default
+            var found: [Candidate] = []
+            for folder in folders {
+                let contents = (try? fm.contentsOfDirectory(at: folder,
+                                                            includingPropertiesForKeys: [.fileSizeKey],
+                                                            options: [.skipsHiddenFiles])) ?? []
+                for url in contents {
+                    let ext = url.pathExtension.lowercased()
+                    guard ext == "zip" || ext == "img" else { continue }
+                    guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+                        .map(Int64.init), size > 1_000_000 else { continue }
+                    // Wait until the size stops changing: a browser download
+                    // that is still in flight must not be identified.
+                    if seen[url.path] != size {
+                        seen[url.path] = size
+                        identified[url.path] = nil
+                        continue
+                    }
+                    // Unrelated files are remembered too, so each is only
+                    // opened once.
+                    let kind = identified[url.path] ?? self?.identify(url) ?? .unknown
+                    identified[url.path] = kind
+                    if kind != .unknown {
+                        found.append(Candidate(url: url, kind: kind, size: size))
+                    }
                 }
-                if seen[url.path] == nil {
-                    seen[url.path] = size
-                    continue
-                }
-                if dismissed.contains(url.path) { continue }
-                if let kind = identified[url.path] {
-                    found.append(Candidate(url: url, kind: kind, size: size))
-                    continue
-                }
-                guard let kind = identify(url), kind != .unknown else { continue }
-                identified[url.path] = kind
-                found.append(Candidate(url: url, kind: kind, size: size))
+            }
+
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.seen = seen
+                self.identified = identified
+                self.scanning = false
+                self.candidates = found
+                    .filter { !self.dismissed.contains($0.url.path) }
+                    .sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
             }
         }
-        candidates = found.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
     }
 
     private func identify(_ url: URL) -> ArchiveKind? {
