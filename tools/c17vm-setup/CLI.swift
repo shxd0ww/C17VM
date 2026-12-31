@@ -428,6 +428,7 @@ struct C17VMSetup {
         case "watch":
             let seconds = arguments.count > 1 ? (Double(arguments[1]) ?? 6) : 6
             let watcher = DownloadsWatcher()
+            watcher.scansInBackground = false
             watcher.start()
             let deadline = Date().addingTimeInterval(seconds)
             while Date() < deadline, watcher.candidates.isEmpty {
