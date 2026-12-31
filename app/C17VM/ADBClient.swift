@@ -200,8 +200,13 @@ extension ADBClient {
         for _ in 0..<60 where !isOnline() { Thread.sleep(forTimeInterval: 2) }
 
         let target = "/system/etc/permissions/c17vm.ethernet.xml"
-        if (try? run(["shell", "ls", target], question: "check")) != nil { return }
+        if (try? run(["shell", "ls", target], question: "check")) == nil {
+            applyEthernetMount(log: log)
+        }
+        wakeAndSaveLogs(log: log)
+    }
 
+    private func applyEthernetMount(log: (String) -> Void) {
         let script = """
         set -e
         mkdir -p /dev/c17perm
@@ -211,6 +216,7 @@ extension ADBClient {
         chmod 644 /dev/c17perm/*.xml
         mount -o bind /dev/c17perm /system/etc/permissions
         stop
+        setprop sys.boot_completed 0
         start
         """
         do {
@@ -219,5 +225,29 @@ extension ADBClient {
         } catch {
             log(error.localizedDescription)
         }
+    }
+
+    /// Once ColorOS has booted, wakes and unlocks the screen, then saves the
+    /// guest's logs next to the app's own, for when the screen stays black.
+    private func wakeAndSaveLogs(log: (String) -> Void) {
+        func booted() -> Bool {
+            let value = (try? run(["shell", "getprop", "sys.boot_completed"])) ?? Data()
+            return String(decoding: value, as: UTF8.self).hasPrefix("1")
+        }
+        for _ in 0..<60 where !booted() { Thread.sleep(forTimeInterval: 5) }
+
+        _ = try? run(["shell", "input", "keyevent", "KEYCODE_WAKEUP"])
+        _ = try? run(["shell", "wm", "dismiss-keyguard"])
+        Thread.sleep(forTimeInterval: 10)
+
+        // adb lives in <root>/platform-tools.
+        let logs = adb.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("logs")
+        for (file, extra) in [("crash.txt", ["-b", "crash"]), ("logcat.txt", [String]())] {
+            if let data = try? run(["logcat", "-d"] + extra, timeout: 60) {
+                try? data.write(to: logs.appendingPathComponent(file))
+            }
+        }
+        log("Screen woken. crash.txt and logcat.txt are in the log folder.")
     }
 }
