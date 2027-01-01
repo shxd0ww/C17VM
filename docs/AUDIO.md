@@ -1,5 +1,9 @@
 # Audio: virtual USB headset with microphone
 
+> **Legacy design.** This document describes the retired custom-QEMU
+> (`-M virt`) backend. The app now runs Google's Android Emulator; see
+> [`ARCHITECTURE.md`](ARCHITECTURE.md) for the current design.
+
 ## Goal
 
 The guest must see a **real ALSA capture device** backed by the Mac

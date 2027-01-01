@@ -1,89 +1,54 @@
-# Android 17 ARM64 virtual-device base
+# The Android 17 ARM64 base
 
-C17VM is a **system-only GSI** runner. The ColorOS archive contains only
-`system.img`. You must supply the rest of the phone as a Cuttlefish-style ARM64
-virtual-device base.
+C17VM no longer asks the user to supply a base. Setup downloads Google's
+official API 37 ARM64 system image and installs it into the SDK layout the
+emulator expects.
 
-## Required files (`base/`)
+## Artifact
 
-| File | Purpose |
+| Field | Value |
 | --- | --- |
-| `kernel` | Android 17 arm64 kernel with `virtio_blk`, `virtio_gpu`, `virtio_input`, `virtio_net`, `snd_usb_audio`, `9p` and `virtio_console` built in or as modules. |
-| `vendor.img` | vendor partition with the virtio HALs: `android.hardware.graphics.composer`, `allocator`, `audio`, `keyboard`, `sensors`, `camera.provider` (or the AOSP `virtual_camera`), plus `init` and the vendor `fstab`. |
-| `vbmeta.img` | vbmeta for the vendor/boot chain with **verification and verity disabled**. |
+| URL | `https://dl.google.com/android/repository/sys-img/android/arm64-v8a-37.0_r06.zip` |
+| Size | 865,756,849 bytes |
+| SHA-256 | `ffccd67f6e26b1f4911854ba4e8510b2990ab6c71af33f71864d38bf5d80c57e` |
+| SHA-1 (Google's manifest) | `f94cb780748169b5944b7c2e5c0693e5077ec8c4` |
+| Installed to | `~/Library/Application Support/C17VM/system-images/android-37.0/default/arm64-v8a/` |
 
-Optional:
-
-| File | Purpose |
-| --- | --- |
-| `boot.img` | if your base ships a boot image instead of a raw `kernel`. |
-| `userdata.img` | initial userdata; otherwise C17VM creates an empty qcow2. |
-
-## Where to get it
-
-Use a base built from the **same Android 17 branch** as the GSI (API 37).
-Mixing an Android 16 vendor with an Android 17 system is the most common cause
-of an early `system_server` crash.
-
-Options:
-
-* A Cuttlefish `aosp_cf_arm64_phone` build for Android 17. Extract `kernel`,
-  `vendor.img` and `vbmeta.img` from the image set.
-* Any ARM64 virtual-device vendor image that exposes virtio devices and a
-  `fstab` able to mount `/system` from a raw ext4 image.
-
-The base is **not** committed to this repository. `scripts/fetch-base.sh`
-accepts a directory or a tarball:
-
-```bash
-C17VM_BASE_DIR=/path/to/base ./scripts/fetch-base.sh
-# or
-C17VM_BASE_URL=https://example.invalid/android17-arm64-base.tar.gz ./scripts/fetch-base.sh
-```
-
-## Disabling verified boot (emulator images only)
-
-The base's `vbmeta.img` must be generated with verification disabled:
-
-```bash
-avbtool make_vbmeta_image \
-    --flags 2 \
-    --padding_size 4096 \
-    --output vbmeta.img
-# or, on an existing image:
-fastboot --disable-verity --disable-verification flash vbmeta vbmeta.img
-```
-
-The kernel command line also sets `androidboot.verifiedbootstate=orange`.
-These changes apply to the emulator images only. Never flash them to a
-physical device.
-
-## fstab expectations
-
-The vendor `fstab` should mount the system disk by label or by the virtio block
-device, for example:
+## Contents (verified)
 
 ```
-/dev/block/vda  /system  ext4  ro,barrier=1  wait,first_stage_mount
-/dev/block/vdb  /vendor  ext4  ro,barrier=1  wait,first_stage_mount
-/dev/block/vdc  /data    ext4  noatime,nosuid,nodev  wait,check
+arm64-v8a/kernel-ranchu        17,304,741 bytes  (gzip; ARM64 Image inside)
+arm64-v8a/ramdisk.img          1,841,024 bytes
+arm64-v8a/system.img         GPT: vbmeta @2048, super @4096 (1,895,000,064)
+arm64-v8a/vendor.img         GPT: vendor @2048 (104,857,600)
+arm64-v8a/encryptionkey.img  GPT: metadata @2048 (16,777,216)
+arm64-v8a/build.prop         ro.build.version.sdk=37, ro.build.version.release=17
+arm64-v8a/data/empty_data_disk
+arm64-v8a/advancedFeatures.ini
 ```
 
-Adjust to the order QEMU exposes the drives (system, vendor, userdata).
+## Mount requirements (from the guest, not guessed)
 
-## Verifying the base before boot
+`vendor.img` → `/etc/fstab.ranchu`:
 
-```bash
-./scripts/run-qemu.sh --serial-stdio
-```
+* `/system`, `/vendor`, `/product`, `/system_ext`, `/system_dlkm` are
+  **logical** partitions inside `super`.
+* `/data` is `/dev/block/vdc`, ext4, with file-based encryption and quota.
+* `/metadata` is
+  `/dev/block/platform/a003c00.virtio_mmio/by-name/metadata` — a virtio-mmio
+  path, which is why the `ranchu` machine matters.
+* `/dev/block/zram0` is used for swap.
 
-Expected first lines on the serial console:
+The kernel has `9p` built in and **no** `virtio_blk`, `virtio_pci`,
+`virtio_mmio`, `goldfish_pipe`, `goldfish_fb`, `ranchu` or `snd_usb_audio`
+(checked with `strings Image | grep -c`). It is not a general-purpose QEMU
+guest kernel.
 
-```
-Booting Linux on physical CPU 0x0000000000
-...
-init: init first stage started
-```
+## Consequences
 
-If you never reach `init first stage`, the problem is the kernel/base, not the
-GSI.
+* Boot it with Google's emulator (`ranchu`), not with `qemu-system-aarch64 -M virt`.
+* The GSI cannot be dropped in as a raw `-system` image; see
+  [`GSI-BOOT.md`](GSI-BOOT.md).
+* A user-supplied "base" from the old instructions will not work. Setup owns
+  the base now; `scripts/fetch-base.sh` is a thin wrapper around
+  `c17vm-setup prepare base`.

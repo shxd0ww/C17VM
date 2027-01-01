@@ -1,5 +1,9 @@
 # Fingerprint: virtual sensor, no real biometrics
 
+> **Legacy design.** This document describes the retired custom-QEMU
+> (`-M virt`) backend. The app now runs Google's Android Emulator; see
+> [`ARCHITECTURE.md`](ARCHITECTURE.md) for the current design.
+
 ## Guarantees
 
 * No Touch ID, no Secure Enclave, no real fingerprint sensor, no biometric data

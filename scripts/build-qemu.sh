@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# RETIRED: the app now runs Google's Android Emulator. This script is kept so
+# the -M virt experiment in qemu-patches/ stays reproducible. See
+# docs/ARCHITECTURE.md.
 # Build the patched QEMU for Apple Silicon (aarch64-softmmu + HVF).
 set -euo pipefail
 

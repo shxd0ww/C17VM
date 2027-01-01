@@ -13,22 +13,6 @@ enum VMState: String {
     case failed
 }
 
-struct DeviceConfig {
-    var memoryMB: Int = 4096
-    var cpuCount: Int = 4
-    var userDataGB: Int = 8
-    var writableSystem: Bool = false
-}
-
-struct ImportedImage: Codable, Identifiable {
-    var id: String { sha256 }
-    let sha256: String
-    let sourceName: String
-    let importedAt: Date
-    let systemImagePath: String
-    let sizeBytes: UInt64
-}
-
 /// All mutable app state. Every UI mutation happens on the main actor.
 @MainActor
 final class VMController: ObservableObject {
@@ -36,48 +20,134 @@ final class VMController: ObservableObject {
     @Published private(set) var frame: CGImage?
     @Published private(set) var logs: [String] = []
     @Published var config = DeviceConfig()
-    @Published private(set) var image: ImportedImage?
     @Published private(set) var baseReady = false
+    @Published private(set) var gsiReady = false
+    @Published private(set) var superReady = false
+    @Published var bootMode: BootMode = .base
     @Published var errorMessage: String?
-    @Published private(set) var vncConnected = false
+    @Published private(set) var adbOnline = false
+    @Published private(set) var guestSize: String?
+    @Published private(set) var guestDensity: String?
+    @Published private(set) var bootCompleted = false
+    @Published private(set) var checks: [ImageSet.Check] = []
+    @Published private(set) var superMessage = ""
+    @Published var lastImportedName: String?
+    @Published var lastImportedURL: URL?
+    @Published var offerToDeleteDownloads = false
+    @Published private(set) var downloadCandidates: [DownloadsWatcher.Candidate] = []
 
-    let paths = AppPaths()
+    let paths: AppPaths
+    let setup: SetupEngine
+    let downloads = DownloadsWatcher()
     private let installer = GSIInstaller()
     private let disks = DiskManager()
-    private lazy var qemu = QEMULauncher()
-    private lazy var vnc = VNCClient()
+    private lazy var emulator = EmulatorLauncher()
+    private lazy var adb = ADBClient(paths: paths)
+
+    private var screenTimer: Timer?
+    private var pollTimer: Timer?
+    private var dragStart: (Int, Int)?
+    private var lastFrameAt = Date.distantPast
+    private var frameFailures = 0
+    private var ethernetFixStarted = false
 
     init() {
+        let paths = AppPaths()
+        self.paths = paths
+        self.setup = SetupEngine(paths: paths)
         refreshEnvironment()
-        qemu.onLog = { [weak self] line in
+        emulator.onLog = { [weak self] line in
             Task { @MainActor in self?.appendLog(line) }
         }
-        vnc.onFrame = { [weak self] image in
-            Task { @MainActor in self?.frame = image }
+        emulator.onExit = { [weak self] status in
+            Task { @MainActor in
+                self?.appendLog("Emulator exited with status \(status)")
+                self?.teardown()
+            }
         }
-        vnc.onConnectionChange = { [weak self] connected in
-            Task { @MainActor in self?.vncConnected = connected }
+        downloads.onChange = { [weak self] candidates in
+            Task { @MainActor in self?.downloadCandidates = candidates }
         }
+        downloads.start()
     }
 
     func refreshEnvironment() {
-        image = (try? installer.loadImportedImage(at: paths)) ?? nil
-        baseReady = disks.baseImagesPresent(at: paths)
+        setup.refresh()
+        checks = ImageSet.allChecks(paths: paths)
+        baseReady = ImageSet.blockingReason(for: .base, paths: paths) == nil
+        gsiReady = !ImageSet.gsiChecks(paths: paths).contains(where: \.isFailure)
+        superReady = ImageSet.superChecks(paths: paths).allSatisfy { $0.status == .ok }
+        if let imported = try? installer.loadImportedImage(at: paths) {
+            lastImportedName = imported.sourceName
+        }
+        if superReady {
+            superMessage = "Super image built from the ColorOS GSI."
+        } else if gsiReady {
+            superMessage = "Built on the first ColorOS boot (about 8 GB)."
+        } else {
+            superMessage = "Needs the ColorOS GSI."
+        }
     }
 
-    // MARK: - GSI import
+    // MARK: - Readiness
+
+    /// Why Start is disabled, or nil when it is ready.
+    var startBlockReason: String? {
+        if let reason = ImageSet.blockingReason(for: bootMode, paths: paths) { return reason }
+        if bootMode == .gsi && !superReady {
+            return "The super image is built automatically on the first ColorOS boot."
+        }
+        return nil
+    }
+
+    var canStart: Bool {
+        guard state == .idle || state == .failed else { return false }
+        if bootMode == .gsi && !superReady { return true }   // built on start
+        return startBlockReason == nil
+    }
+
+    // MARK: - Setup
+
+    func runSetup() {
+        setup.startAll()
+        Task { @MainActor in
+            // Checklist and readiness track the setup items as they land.
+            while setup.isBusy {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                refreshEnvironment()
+            }
+            refreshEnvironment()
+        }
+    }
+
+    // MARK: - Import (backup path and Downloads watcher)
+
+    func importCandidate(_ candidate: DownloadsWatcher.Candidate) {
+        importLocal(candidate.url)
+    }
 
     func importGSI(from url: URL) {
+        importLocal(url)
+    }
+
+    func importLocal(_ url: URL) {
         errorMessage = nil
         state = .preparing
         Task {
             do {
-                let imported = try await installer.importGSI(from: url, into: paths) { line in
-                    Task { @MainActor in self.appendLog(line) }
+                let item = try await setup.core.installLocal(url) { update in
+                    Task { @MainActor in
+                        self.appendLog("\(update.stage) \(Int(update.fraction * 100))% \(update.message)")
+                    }
                 }
-                self.image = imported
+                self.setup.refresh()
+                self.refreshEnvironment()
                 self.state = .idle
-                self.appendLog("Imported GSI: \(imported.sourceName) sha256=\(imported.sha256)")
+                self.lastImportedName = url.lastPathComponent
+                self.lastImportedURL = url
+                self.downloads.dismiss(url)
+                self.appendLog("Imported \(url.lastPathComponent) as \(item.title).")
+                self.offerToDeleteDownloads = !self.setup.core.isOwnedArchive(url)
             } catch {
                 self.state = .failed
                 self.errorMessage = error.localizedDescription
@@ -86,47 +156,80 @@ final class VMController: ObservableObject {
         }
     }
 
+    /// Deletes a zip the user imported, after they asked for it.
+    func dismissCandidate(_ candidate: DownloadsWatcher.Candidate) {
+        downloads.dismiss(candidate.url)
+    }
+
+    func deleteImportedFile(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
+        downloads.forget(url)
+        offerToDeleteDownloads = false
+        appendLog("Deleted \(url.lastPathComponent).")
+    }
+
     // MARK: - Lifecycle
 
     func start() {
         guard state == .idle || state == .failed else { return }
-        guard let image else {
-            errorMessage = "Import a ColorOS 17 GSI first."
-            return
-        }
-        guard baseReady else {
-            errorMessage = "Android 17 base images are missing. Run scripts/fetch-base.sh."
+        if let reason = startBlockReason, !(bootMode == .gsi && !superReady) {
+            errorMessage = reason
             return
         }
         errorMessage = nil
         state = .preparing
-        appendLog("Preparing disks…")
+        appendLog("Preparing the \(bootMode.title) virtual device…")
 
         Task {
             do {
-                try disks.prepare(image: image, config: config, paths: paths)
+                try disks.prepare(config: config, paths: paths)
+                if bootMode == .gsi {
+                    superMessage = "Building the super image…"
+                    state = .preparing
+                    let detail = try GSIBoot.prepare(paths: paths) { fraction, message in
+                        Task { @MainActor in
+                            self.superMessage = "\(message) \(Int(fraction * 100))%"
+                        }
+                    }
+                    appendLog("Super image ready: \(detail)")
+                    refreshEnvironment()
+                }
                 state = .starting
-                let port = try qemu.start(image: image, config: config, paths: paths)
-                appendLog("QEMU started, VNC on 127.0.0.1:\(port)")
+                _ = try emulator.start(mode: bootMode, paths: paths, config: config)
+                appendLog("Emulator started. The screen is read over adb.")
                 state = .running
-                vnc.connect(port: port)
+                adb.startServer()
+                startScreenLoop()
+                startStatusLoop()
             } catch {
                 state = .failed
                 errorMessage = error.localizedDescription
                 appendLog("Start failed: \(error.localizedDescription)")
+                teardown()
             }
         }
     }
 
     func stop() {
-        guard state == .running || state == .starting else { return }
+        guard state == .running || state == .starting || state == .preparing else { return }
         state = .stopping
-        vnc.disconnect()
-        qemu.stop()
+        emulator.stop()
+        teardown()
+        appendLog("Stopped.")
+    }
+
+    private func teardown() {
+        screenTimer?.invalidate()
+        screenTimer = nil
+        pollTimer?.invalidate()
+        pollTimer = nil
         state = .idle
         frame = nil
-        vncConnected = false
-        appendLog("Stopped.")
+        adbOnline = false
+        ethernetFixStarted = false
+        bootCompleted = false
+        guestSize = nil
+        guestDensity = nil
     }
 
     func reset() {
@@ -143,39 +246,140 @@ final class VMController: ObservableObject {
         }
     }
 
-    // MARK: - Virtual devices
+    // MARK: - Screen
 
-    func pointer(x: Int, y: Int, buttons: UInt8) {
-        vnc.sendPointer(x: x, y: y, buttons: buttons)
+    private func startScreenLoop() {
+        screenTimer?.invalidate()
+        // Only a preview when the emulator has its own window: frequent
+        // screenshots slow the guest down.
+        let interval: TimeInterval = emulator.usedSoftwareEmulation ? 0.2 : 3
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            self?.grabFrame()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        screenTimer = timer
+        appendLog("Using adb screencap for the display.")
     }
 
-    func key(keysym: UInt32, down: Bool) {
-        vnc.sendKey(keysym: keysym, down: down)
+    private func grabFrame() {
+        guard state == .running, emulator.isRunning else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let image = self.adb.screenshot()
+            Task { @MainActor in
+                if let image {
+                    if self.frame == nil {
+                        self.appendLog("First frame: \(image.width)x\(image.height) from the guest.")
+                    }
+                    self.frame = image
+                    self.adbOnline = true
+                    self.frameFailures = 0
+                } else {
+                    self.frameFailures += 1
+                    if self.frameFailures == 40 {
+                        self.appendLog("No frames yet: the guest has not finished booting.")
+                    }
+                }
+            }
+        }
+    }
+
+    private func startStatusLoop() {
+        pollTimer?.invalidate()
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+            self?.pollStatus()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+    }
+
+    private func pollStatus() {
+        guard state == .running else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let online = self.adb.isOnline()
+            let size = online ? self.adb.wmSize() : nil
+            let density = online ? self.adb.wmDensity() : nil
+            let booted = online ? (self.adb.shell("getprop sys.boot_completed")?
+                .trimmingCharacters(in: .whitespacesAndNewlines) == "1") : false
+            Task { @MainActor in
+                if online && !self.adbOnline { self.appendLog("adb connected to the guest.") }
+                self.adbOnline = online
+                if online && !self.ethernetFixStarted
+                    && self.emulator.avdName == BootMode.gsi.avdName {
+                    self.ethernetFixStarted = true
+                    let client = self.adb
+                    DispatchQueue.global(qos: .utility).async { [weak self] in
+                        client.declareEthernet(avd: BootMode.gsi.avdName) { line in
+                            Task { @MainActor in self?.appendLog(line) }
+                        }
+                    }
+                }
+                self.guestSize = size
+                self.guestDensity = density
+                if booted && !self.bootCompleted {
+                    self.bootCompleted = true
+                    self.appendLog("Android reports boot_completed=1 at \(size ?? "unknown size").")
+                }
+            }
+        }
+    }
+
+    // MARK: - Input
+
+    func tap(x: Int, y: Int) {
+        guard state == .running else { return }
+        adb.tap(x: x, y: y)
+    }
+
+    func swipe(from: (Int, Int), to: (Int, Int)) {
+        guard state == .running else { return }
+        adb.swipe(from: from, to: to)
+    }
+
+    func keyEvent(_ code: Int) {
+        guard state == .running else { return }
+        adb.keyEvent(code)
+    }
+
+    func typeText(_ text: String) {
+        guard state == .running else { return }
+        adb.text(text)
     }
 
     func fingerprint(_ event: FingerprintEvent) {
         guard state == .running else { return }
-        qemu.sendEvent(event.json)
-        appendLog("fingerprint event → \(event.rawValue)")
+        let command: String
+        switch event {
+        case .touch: command = "finger touch"
+        case .wrong: command = "finger touch 0"
+        case .cancel: command = "finger remove"
+        }
+        let reply = emulator.consoleCommand(command)
+        let trimmed = reply?.trimmingCharacters(in: .whitespacesAndNewlines)
+        appendLog("fingerprint → \(command)\(trimmed.map { " · \($0)" } ?? "")")
     }
 
-    func setCamera(mode: CameraMode, path: String? = nil) {
-        guard state == .running else { return }
-        var guestPath: String?
-        if let path, mode != .testPattern {
-            let name = mode == .image ? "camera.jpg" : "camera.mp4"
-            let dst = paths.shareDir.appendingPathComponent(name)
-            do {
-                try? FileManager.default.removeItem(at: dst)
-                try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: dst)
-                guestPath = "/mnt/c17vm/\(name)"
-            } catch {
-                errorMessage = "Could not stage the camera file: \(error.localizedDescription)"
-                return
-            }
-        }
-        qemu.sendEvent(CameraCommand(mode: mode, path: guestPath).json)
-        appendLog("camera mode → \(mode.rawValue)\(guestPath.map { " (\($0))" } ?? "")")
+    // MARK: - Diagnostics
+
+    func diagnosticsText() -> String {
+        Diagnostics.report(paths: paths,
+                           mode: bootMode,
+                           state: state.rawValue,
+                           lastArguments: emulator.lastArguments
+                               .isEmpty ? [] : emulator.lastArguments,
+                           adbOnline: adbOnline,
+                           guestSize: guestSize,
+                           guestDensity: guestDensity,
+                           extraLog: logs)
+    }
+
+    func copyDiagnostics() {
+        let text = diagnosticsText()
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        try? paths.ensure()
+        try? text.write(to: paths.diagnosticsURL, atomically: true, encoding: .utf8)
+        appendLog("Diagnostics copied to the clipboard (\(text.count) characters).")
     }
 
     // MARK: - Logs
@@ -184,7 +388,7 @@ final class VMController: ObservableObject {
         let stamped = "[\(Self.timeFormatter.string(from: Date()))] \(line)"
         logs.append(stamped)
         if logs.count > 4000 { logs.removeFirst(logs.count - 4000) }
-        qemu.appendToLogFile(stamped)
+        emulator.appendToLogFile(stamped)
     }
 
     func clearLogs() { logs.removeAll() }
@@ -196,28 +400,8 @@ final class VMController: ObservableObject {
     }()
 }
 
-// MARK: - Event payloads
-
 enum FingerprintEvent: String {
     case touch = "finger.touch"
     case wrong = "finger.wrong"
     case cancel = "finger.cancel"
-    var json: String { "{\"event\":\"\(rawValue)\"}\n" }
-}
-
-enum CameraMode: String {
-    case testPattern = "test-pattern"
-    case image
-    case video
-}
-
-struct CameraCommand {
-    let mode: CameraMode
-    let path: String?
-    var json: String {
-        var dict: [String: String] = ["event": "camera.mode", "value": mode.rawValue]
-        if let path { dict["path"] = path }
-        let data = try! JSONSerialization.data(withJSONObject: dict)
-        return String(data: data, encoding: .utf8)! + "\n"
-    }
 }
