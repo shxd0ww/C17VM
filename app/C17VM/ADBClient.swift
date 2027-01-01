@@ -191,9 +191,20 @@ extension ADBClient {
     /// the permissions folder is mounted over it and the framework restarted.
     /// The mount is lost on reboot, so this runs on every boot.
     func declareEthernet(avd: String, log: (String) -> Void) {
-        // Never touch another virtual device on the same port.
-        let name = (try? run(["emu", "avd", "name"])) ?? Data()
-        guard String(decoding: name, as: UTF8.self).contains(avd) else { return }
+        // Only ever change ColorOS: ask the guest itself what it is. (The
+        // emulator console's "avd name" needs a token and can answer nothing.)
+        var fingerprint = ""
+        for _ in 0..<90 where fingerprint.isEmpty {
+            let data = (try? run(["shell", "getprop", "ro.build.fingerprint"])) ?? Data()
+            fingerprint = String(decoding: data, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if fingerprint.isEmpty { Thread.sleep(forTimeInterval: 2) }
+        }
+        guard fingerprint.hasPrefix("OPPO/") else {
+            log("Ethernet fix skipped: this is not ColorOS (\(fingerprint)).")
+            return
+        }
+        log("Checking whether ColorOS needs the Ethernet fix…")
 
         _ = try? run(["root"])
         Thread.sleep(forTimeInterval: 3)
