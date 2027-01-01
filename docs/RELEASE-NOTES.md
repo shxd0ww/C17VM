@@ -24,3 +24,4 @@ Download `C17VM.dmg`, drag C17VM to Applications and open it. The app is not not
 - The power button may not bring the lock screen back.
 - The camera does not work.
 - Features that need OPPO or MediaTek hardware may not work.
+- Some apps, such as browsers, may show magenta blocks (graphics glitches).
